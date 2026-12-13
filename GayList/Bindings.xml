@@ -1,0 +1,9 @@
+<Bindings>
+	<!-- Names shown in the key binding menu are set in Core.lua, translated. -->
+	<Binding name="GAYLIST_TOGGLE" header="GAYLIST">
+		GayList_Toggle()
+	</Binding>
+	<Binding name="GAYLIST_ADDTARGET">
+		GayList_AddTarget()
+	</Binding>
+</Bindings>

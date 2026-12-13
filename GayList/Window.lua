@@ -1,0 +1,934 @@
+-- Gay List: the window. The list of players with search, a card for the selected player, the
+-- friends tab (Share.lua builds it) and the settings, all drawn with the widgets of Kit.lua.
+
+local ADDON, ns = ...
+local L, Kit = ns.L, ns.Kit
+local C = Kit.C
+
+local W, H, PAD = 460, 600, 14
+local INNER = W - PAD * 2
+local HEADER, TABS, FOOTER = 46, 30, 30
+local CONTENT_TOP = HEADER + TABS + 12
+local CONTENT_H = H - CONTENT_TOP - FOOTER
+local ROW_H, ROW_GAP = 50, 2
+local ROW_STEP = ROW_H + ROW_GAP
+local LIST_TOP = 62 -- the search line and the sort row above the list
+local LIST_H = CONTENT_H - LIST_TOP
+local CARD_W = 300
+local CARD_LINES = -156 -- where the lines of the card start, under the three counters
+local CARD_FOOT = 146 -- the card below its lines: note label, note, delete button
+
+local win, card
+local listView, shareView, settingsView
+local items, rows = {}, {}
+local selected -- the entry shown in the card
+local query = ""
+local refreshList
+
+-- Sorting and filtering -------------------------------------------------------------------------
+
+local function recency(entry)
+	return math.max(entry.lastSeen or 0, entry.lastKill or 0, entry.lastAssist or 0, entry.added or 0)
+end
+
+local SORTS = {
+	recent = function(a, b)
+		local x, y = recency(a), recency(b)
+		if x ~= y then return x > y end
+		return a.key < b.key
+	end,
+	kills = function(a, b)
+		if a.kills ~= b.kills then return a.kills > b.kills end
+		if a.assists ~= b.assists then return a.assists > b.assists end
+		return a.key < b.key
+	end,
+	name = function(a, b)
+		return a.key < b.key
+	end,
+}
+
+local function matches(entry, needle)
+	if needle == "" then
+		return true
+	end
+	if entry.key:find(needle, 1, true) then
+		return true
+	end
+	for _, field in ipairs({ "note", "guild", "from", "fromNote" }) do
+		local text = entry[field]
+		if text and ns.Lower(text):find(needle, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function collect()
+	local needle = ns.Key(query)
+	items = {}
+	for _, entry in pairs(ns.db.players) do
+		if matches(entry, needle) then
+			items[#items + 1] = entry
+		end
+	end
+	table.sort(items, SORTS[ns.opt.sort] or SORTS.recent)
+end
+
+-- One row of the list ---------------------------------------------------------------------------
+
+local function sourceText(entry)
+	if entry.source == "kill" then
+		return L.SRC_KILL
+	elseif entry.source == "assist" then
+		return L.SRC_ASSIST
+	elseif entry.source == "friend" and entry.from then
+		return string.format(L.SRC_FRIEND, entry.from)
+	end
+	return L.SRC_MANUAL
+end
+
+local function bindRow(row, entry)
+	row.entry = entry
+	local r, g, b = ns.ClassColor(entry.class)
+	row.bar:SetVertexColor(r, g, b, entry.class and 1 or 0.25)
+	row.name:SetText(entry.name)
+	row.name:SetTextColor(r, g, b)
+	local near = ns.IsNear(entry)
+	row.near:SetShown(near)
+	row.nearBg:SetShown(near)
+	if near then
+		row.near:ClearAllPoints()
+		row.near:SetPoint("LEFT", row.name, "LEFT", math.min(row.name:GetStringWidth(), 200) + 12, 0)
+	end
+
+	local meta = ns.Describe(entry, true)
+	if meta == "" then
+		meta = entry.guid and L.ROW_UNKNOWN or L.ROW_NOT_MET
+	end
+	row.meta:SetText(meta)
+
+	-- the third line: our note, else the friend's, else how he got here
+	local color = C.mute
+	if entry.note and entry.note ~= "" then
+		row.extra:SetText(entry.note)
+		color = C.gold
+	elseif entry.fromNote and entry.from then
+		row.extra:SetText(string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote))
+		color = C.sub
+	elseif entry.lastKill then
+		row.extra:SetText(string.format(L.ROW_KILLED, ns.Ago(entry.lastKill)) .. (entry.lastKillZone and (", " .. entry.lastKillZone) or ""))
+	else
+		row.extra:SetText(sourceText(entry))
+	end
+	row.extra:SetTextColor(color[1], color[2], color[3])
+
+	-- counters, right to left: killed you (or only was in the gang), then paid back
+	local x = -10
+	for _, badge in ipairs(row.badges) do
+		local value = entry[badge.field]
+		if value > 0 and not (badge.field == "assists" and entry.kills > 0) then
+			badge.text:SetText(value)
+			badge.text:ClearAllPoints()
+			badge.text:SetPoint("TOPRIGHT", row, "TOPRIGHT", x, -8)
+			x = x - badge.text:GetStringWidth() - 4
+			badge.icon:ClearAllPoints()
+			badge.icon:SetPoint("TOPRIGHT", row, "TOPRIGHT", x, -8)
+			x = x - 13 - 10
+			badge.text:Show()
+			badge.icon:Show()
+		else
+			badge.text:Hide()
+			badge.icon:Hide()
+		end
+	end
+
+	row.when:SetText(near and "" or (entry.lastSeen and string.format(L.ROW_SEEN, ns.Ago(entry.lastSeen)) or ""))
+	row.paint(row.hover)
+end
+
+local function makeRow(parent)
+	local row = CreateFrame("Button", nil, parent)
+	row:SetSize(INNER, ROW_H)
+	row.bg = Kit.Fill(row, "BACKGROUND", 1, 1, 1, 0)
+	row.bg:SetAllPoints(row)
+	row.bar = Kit.Fill(row, "ARTWORK", 1, 1, 1, 1)
+	row.bar:SetSize(3, ROW_H - 12)
+	row.bar:SetPoint("LEFT", row, "LEFT", 0, 0)
+
+	row.name = Kit.Label(row, 13, C.text)
+	row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 12, -6)
+	row.name:SetWidth(210)
+
+	row.nearBg = Kit.Solid(row, "ARTWORK", C.ok[1], C.ok[2], C.ok[3], 0.16)
+	row.near = Kit.Label(row, 9, C.ok)
+	row.near:SetText(L.ROW_NEAR)
+	row.nearBg:SetPoint("TOPLEFT", row.near, "TOPLEFT", -5, 3)
+	row.nearBg:SetPoint("BOTTOMRIGHT", row.near, "BOTTOMRIGHT", 5, -3)
+
+	row.meta = Kit.Label(row, 11, C.sub)
+	row.meta:SetPoint("TOPLEFT", row, "TOPLEFT", 12, -22)
+	row.meta:SetWidth(INNER - 120)
+
+	row.extra = Kit.Label(row, 11, C.mute)
+	row.extra:SetPoint("TOPLEFT", row, "TOPLEFT", 12, -36)
+	row.extra:SetWidth(INNER - 120)
+
+	row.badges = {}
+	for i, stat in ipairs(Kit.STATS) do
+		row.badges[i] = {
+			field = stat.field,
+			text = Kit.Label(row, 12, stat.color),
+			icon = Kit.Icon(row, stat.icon, 13, stat.color),
+		}
+	end
+
+	row.when = Kit.Label(row, 10, C.mute)
+	row.when:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -10, 6)
+	row.when:SetJustifyH("RIGHT")
+
+	row.hover = 0
+	function row.paint(h)
+		row.hover = h
+		local on = selected ~= nil and row.entry == selected
+		row.bg:SetVertexColor(1, 1, 1, on and 0.11 or 0.08 * h)
+	end
+	row:SetScript("OnEnter", function() Kit.Tween(row, row.hover, 1, 0.12, row.paint) end)
+	row:SetScript("OnLeave", function() Kit.Tween(row, row.hover, 0, 0.12, row.paint) end)
+	row:SetScript("OnClick", function()
+		Kit.Click()
+		if selected == row.entry then
+			ns.Select(nil)
+		else
+			ns.Select(row.entry)
+		end
+	end)
+	return row
+end
+
+local function layoutRows(offset)
+	local first = math.floor(offset / ROW_STEP)
+	for i, row in ipairs(rows) do
+		local index = first + i
+		local entry = items[index]
+		if entry then
+			row:SetPoint("TOPLEFT", listView.scroll.content, "TOPLEFT", 0, -(index - 1) * ROW_STEP)
+			bindRow(row, entry)
+			row:Show()
+		else
+			row.entry = nil
+			row:Hide()
+		end
+	end
+end
+
+-- The list tab ------------------------------------------------------------------------------------
+
+local function buildList(parent)
+	local view = CreateFrame("Frame", nil, parent)
+	view:SetAllPoints(parent)
+
+	local addButton, targetButton
+
+	local function candidate()
+		local name = ns.CleanName(query)
+		if not name then
+			return nil
+		end
+		return name, ns.db.players[ns.Key(name)]
+	end
+
+	local function submit()
+		local name, existing = candidate()
+		if existing then
+			ns.Select(existing)
+		elseif name then
+			local entry, result = ns.AddManual(name)
+			if entry then
+				view.input:SetText("")
+				view.input:Blur()
+				ns.Select(entry)
+			else
+				ns.Print(result)
+			end
+		end
+	end
+
+	view.input = Kit.Input(view, {
+		placeholder = L.SEARCH_HINT, icon = "search", clear = true, max = 40,
+		onChange = function(text)
+			query = text
+			local name, existing = candidate()
+			addButton:SetOn(name ~= nil and not existing)
+			refreshList(true)
+		end,
+		onEnter = submit,
+	})
+	view.input:SetPoint("TOPLEFT", view, "TOPLEFT", 0, 0)
+	view.input:SetWidth(INNER - 6 - 104 - 6 - 26)
+
+	targetButton = Kit.Button(view, {
+		icon = "crosshair", w = 26, h = 26, iconSize = 14, style = "soft",
+		tip = L.ADD_TARGET_TIP, tipBody = L.ADD_TARGET_TIP_BODY, tipAnchor = "ANCHOR_TOP",
+		onClick = function()
+			local entry, result = ns.AddManual(nil)
+			if entry then
+				ns.Select(entry)
+			else
+				ns.Print(result)
+			end
+		end,
+	})
+	targetButton:SetPoint("TOPRIGHT", view, "TOPRIGHT", 0, 0)
+
+	addButton = Kit.Button(view, { text = L.ADD, icon = "plus", iconSize = 11, w = 104, h = 26, style = "primary", onClick = submit })
+	addButton:SetPoint("RIGHT", targetButton, "LEFT", -6, 0)
+	addButton:SetOn(false)
+	view.add, view.target, view.rows = addButton, targetButton, rows
+
+	view.sort = Kit.Segments(view, {
+		{ "recent", L.SORT_RECENT }, { "kills", L.SORT_KILLS }, { "name", L.SORT_NAME },
+	}, function() return ns.opt.sort end, function(key)
+		ns.opt.sort = key
+		refreshList(true)
+	end)
+	view.sort:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -34)
+
+	view.count = Kit.Label(view, 11, C.mute)
+	view.count:SetPoint("TOPRIGHT", view, "TOPRIGHT", -2, -39)
+	view.count:SetJustifyH("RIGHT")
+
+	local scroll = Kit.Scroll(view)
+	view.scroll = scroll
+	scroll:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -LIST_TOP)
+	scroll:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
+	scroll.wheelStep = ROW_STEP
+	scroll.onScroll = layoutRows
+	for i = 1, math.ceil(LIST_H / ROW_STEP) + 1 do
+		rows[i] = makeRow(scroll.content)
+		rows[i]:Hide()
+	end
+
+	-- nothing to show: the place itself says what to do
+	local empty = CreateFrame("Frame", nil, view)
+	view.empty = empty
+	empty:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -LIST_TOP)
+	empty:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
+	empty.icon = Kit.Art(empty, "logo", 64)
+	empty.icon:SetPoint("TOP", empty, "TOP", 0, -70)
+	empty.icon:SetAlpha(0.55)
+	empty.title = Kit.Label(empty, 15, C.gold)
+	empty.title:SetPoint("TOP", empty.icon, "BOTTOM", 0, -16)
+	empty.title:SetJustifyH("CENTER")
+	empty.body = Kit.Label(empty, 12, C.sub)
+	empty.body:SetPoint("TOP", empty.title, "BOTTOM", 0, -10)
+	empty.body:SetWidth(320)
+	empty.body:SetJustifyH("CENTER")
+	empty.body:SetWordWrap(true)
+	empty.body:SetSpacing(4)
+	empty:Hide()
+	return view
+end
+
+-- toTop: back to the first row (new search or sort).
+function refreshList(toTop)
+	if not (win and listView) then
+		return
+	end
+	collect()
+	local total = ns.Count()
+	win.count:SetText(total)
+	listView.count:SetText(query ~= "" and string.format(L.COUNT_FOUND, #items, total) or "")
+	local scroll = listView.scroll
+	scroll:SetHeights(LIST_H, #items * ROW_STEP - (#items > 0 and ROW_GAP or 0))
+	if toTop then
+		scroll:ScrollTo(0, true)
+	end
+	layoutRows(scroll.offset)
+
+	local empty = listView.empty
+	if #items == 0 then
+		local name = ns.CleanName(query)
+		if name then
+			-- a name is typed and nobody matches: say what the Add button will do
+			empty.title:SetText(L.NOMATCH_TITLE)
+			empty.body:SetText(string.format(L.NOMATCH_BODY, name))
+		else
+			empty.title:SetText(L.EMPTY_TITLE)
+			empty.body:SetText(L.EMPTY_BODY)
+		end
+		empty:Show()
+	else
+		empty:Hide()
+	end
+end
+
+-- The player card -------------------------------------------------------------------------------
+
+local function cardLine(parent, icon)
+	local row = {}
+	row.icon = Kit.Icon(parent, icon, 12, C.accent)
+	row.text = Kit.Label(parent, 12, C.sub)
+	row.text:SetWidth(CARD_W - PAD * 2 - 20)
+	row.text:SetWordWrap(true)
+	row.text:SetSpacing(3)
+	row.text:SetJustifyV("TOP")
+	function row.set(text)
+		row.text:SetText(text or "")
+		row.icon:SetShown(text ~= nil)
+		row.text:SetShown(text ~= nil)
+	end
+	return row
+end
+
+-- A counter: the painted picture, the number beside it, what it counts below.
+local function statTile(parent, index, picture, caption, color)
+	local width = (CARD_W - PAD * 2 - 12) / 3
+	local tile = CreateFrame("Frame", nil, parent)
+	tile:SetSize(width, 62)
+	tile:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + (index - 1) * (width + 6), -80)
+	local bg = Kit.Solid(tile, "BACKGROUND", 1, 1, 1, 0.04)
+	bg:SetAllPoints(tile)
+	tile.outline = Kit.Outline(tile, "BORDER")
+	tile.outline:Color(C.line[1], C.line[2], C.line[3], 0.35)
+	tile.art = Kit.Art(tile, picture, 30)
+	tile.art:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -8)
+	tile.value = Kit.Label(tile, 20, color)
+	tile.value:SetPoint("LEFT", tile.art, "RIGHT", 9, 0)
+	local label = Kit.Label(tile, 10, C.sub)
+	label:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 8, 7)
+	label:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -4, 7)
+	label:SetText(caption)
+	-- a zero stays grey and its picture dim, so the numbers that mean something stand out
+	function tile.set(value)
+		local c = value > 0 and color or C.mute
+		tile.value:SetText(value)
+		tile.value:SetTextColor(c[1], c[2], c[3])
+		tile.art:SetAlpha(value > 0 and 1 or 0.45)
+	end
+	return tile
+end
+
+local function gangText(entry)
+	local gang = entry.gang
+	if not gang or #gang.with == 0 then
+		return nil
+	end
+	local names = {}
+	for i = 1, math.min(#gang.with, 4) do
+		names[i] = gang.with[i]
+	end
+	local text = table.concat(names, ", ")
+	if #gang.with > 4 then
+		text = text .. " " .. string.format(L.CARD_GANG_MORE, #gang.with - 4)
+	end
+	return string.format(L.CARD_GANG, ns.Ago(gang.at), text)
+end
+
+local function fillCard()
+	local entry = selected
+	if not (card and entry) then
+		return
+	end
+	local r, g, b = ns.ClassColor(entry.class)
+	card.name:SetText(entry.name)
+	card.name:SetTextColor(r, g, b)
+	local meta = ns.Describe(entry)
+	if meta == "" then
+		meta = entry.guid and L.ROW_UNKNOWN or L.ROW_NOT_MET
+	end
+	if not entry.guid and not entry.key:find(" ", 1, true) then
+		meta = L.CARD_ANY_SURNAME
+	end
+	card.meta:SetText(meta)
+	card.guild:SetText(entry.guild and ("<" .. entry.guild .. ">") or "")
+
+	card.kills.set(entry.kills)
+	card.assists.set(entry.assists)
+	card.revenge.set(entry.revenge)
+
+	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry)))
+	card.killed.set(entry.lastKill and (string.format(L.CARD_KILLED, ns.Ago(entry.lastKill))
+		.. (entry.lastKillZone and (", " .. entry.lastKillZone) or "")) or nil)
+	card.gang.set(gangText(entry))
+	if ns.IsNear(entry) then
+		card.seen.set(L.CARD_NEAR)
+	elseif entry.lastSeen then
+		card.seen.set(string.format(L.CARD_SEEN, ns.Ago(entry.lastSeen)) .. (entry.lastSeenZone and (", " .. entry.lastSeenZone) or ""))
+	else
+		card.seen.set(L.CARD_NEVER_SEEN)
+	end
+	card.paid.set(entry.lastRevenge and string.format(L.CARD_REVENGE, ns.Ago(entry.lastRevenge)) or nil)
+	card.friend.set(entry.from and (entry.fromKills or 0) > 0
+		and string.format(L.CARD_FRIEND_KILLS, entry.from, ns.Times(entry.fromKills)) or nil)
+	card.friendNote.set(entry.from and entry.fromNote and string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote) or nil)
+
+	-- lines that exist stack without gaps, and the card is as tall as what it holds
+	local y = CARD_LINES
+	for _, row in ipairs(card.lines) do
+		if row.text:IsShown() then
+			row.icon:SetPoint("TOPLEFT", card, "TOPLEFT", PAD, y)
+			row.text:SetPoint("TOPLEFT", card, "TOPLEFT", PAD + 20, y)
+			local height = ns.R(row.text:GetStringHeight())
+			y = y - math.max(12, type(height) == "number" and height or 12) - 9
+		end
+	end
+	card:SetHeight(CARD_FOOT - y + 6)
+end
+
+local function disarmDelete()
+	if card and card.armed then
+		card.armed = false
+		card.delete:SetStyle("danger")
+		card.delete:SetLabel(L.DELETE)
+	end
+end
+
+local function buildCard()
+	card = CreateFrame("Frame", "GayListCard", win)
+	card:SetSize(CARD_W, H)
+	card:EnableMouse(true)
+	Kit.Panel(card)
+	Kit.Stripe(card)
+
+	local close = Kit.IconButton(card, "x", 24, nil, nil, function() ns.Select(nil) end)
+	close:SetPoint("TOPRIGHT", card, "TOPRIGHT", -8, -9)
+
+	card.name = Kit.Label(card, 16, C.text)
+	card.name:SetPoint("TOPLEFT", card, "TOPLEFT", PAD, -16)
+	card.name:SetWidth(CARD_W - PAD * 2 - 24)
+	card.meta = Kit.Label(card, 12, C.sub)
+	card.meta:SetPoint("TOPLEFT", card, "TOPLEFT", PAD, -40)
+	card.meta:SetWidth(CARD_W - PAD * 2)
+	card.guild = Kit.Label(card, 11, C.mute)
+	card.guild:SetPoint("TOPLEFT", card, "TOPLEFT", PAD, -57)
+	card.guild:SetWidth(CARD_W - PAD * 2)
+
+	for i, stat in ipairs(Kit.STATS) do
+		card[stat.field] = statTile(card, i, stat.art, L[stat.label], stat.color)
+	end
+
+	card.added = cardLine(card, "calendar")
+	card.killed = cardLine(card, "skull")
+	card.gang = cardLine(card, "users")
+	card.seen = cardLine(card, "eye")
+	card.paid = cardLine(card, "sword")
+	card.friend = cardLine(card, "flag")
+	card.friendNote = cardLine(card, "chat")
+	card.lines = { card.added, card.killed, card.gang, card.seen, card.paid, card.friend, card.friendNote }
+
+	-- the note and the delete button hang from the bottom edge: CARD_FOOT is their height
+	local noteArt = Kit.Art(card, "note", 18)
+	noteArt:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", PAD, 119)
+	local noteLabel = Kit.Caption(card, L.NOTE_LABEL)
+	noteLabel:SetPoint("LEFT", noteArt, "RIGHT", 7, 0)
+
+	card.note = Kit.Input(card, {
+		placeholder = L.NOTE_HINT, multiline = true, max = 120,
+		onChange = function(text, byUser)
+			if byUser and selected then
+				text = text:gsub("[\r\n]+", " ")
+				selected.note = text ~= "" and text or nil
+				layoutRows(listView.scroll.offset)
+			end
+		end,
+	})
+	card.note:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", PAD, 48)
+	card.note:SetWidth(CARD_W - PAD * 2)
+
+	card.delete = Kit.Button(card, {
+		text = L.DELETE, icon = "trash", iconSize = 12, style = "danger", w = CARD_W - PAD * 2, h = 24,
+		onClick = function()
+			if not selected then
+				return
+			end
+			if card.armed then
+				local entry = selected
+				ns.Select(nil)
+				ns.Remove(entry)
+			else
+				-- two clicks to delete: the first one arms the button for three seconds
+				card.armed = true
+				card.delete:SetStyle("hot")
+				card.delete:SetLabel(L.DELETE_SURE)
+				local entry = selected
+				C_Timer.After(3, function()
+					if selected == entry then
+						disarmDelete()
+					end
+				end)
+			end
+		end,
+	})
+	card.delete:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", PAD, 14)
+	card:Hide()
+end
+
+function ns.Select(entry)
+	selected = entry
+	if not win then
+		return
+	end
+	if not entry then
+		if card then
+			card.note:Blur()
+			card:Hide()
+		end
+		layoutRows(listView.scroll.offset)
+		return
+	end
+	if not card then
+		buildCard()
+	end
+	disarmDelete()
+	-- beside the window, on the side where the screen has room
+	card:ClearAllPoints()
+	local right, screen = win:GetRight(), UIParent:GetWidth()
+	if right and screen and right + CARD_W + 12 > screen then
+		card:SetPoint("TOPRIGHT", win, "TOPLEFT", -6, 0)
+	else
+		card:SetPoint("TOPLEFT", win, "TOPRIGHT", 6, 0)
+	end
+	card.note:Blur()
+	card.note:SetText(entry.note or "")
+	fillCard()
+	if not card:IsShown() then
+		card:SetAlpha(0)
+		card:Show()
+		Kit.Tween(card, 0, 1, 0.18, function(a) card:SetAlpha(a) end)
+	end
+	layoutRows(listView.scroll.offset)
+end
+
+-- The settings tab --------------------------------------------------------------------------------
+
+-- The language is read when the windows are built, so a new choice needs the interface to
+-- reload. The question is asked in the language just chosen.
+function ns.ChooseLanguage(choice, again)
+	ns.db.lang = ns.LOCALES[choice] and choice or nil
+	local lang = ns.Language(ns.db.lang)
+	if lang == ns.LANG then
+		return
+	end
+	local T = ns.LOCALES[lang]
+	Kit.Ask({
+		title = T.RELOAD_TITLE, body = T.RELOAD_BODY, yes = T.RELOAD_NOW, no = T.RELOAD_LATER,
+		onYes = function()
+			if again then
+				ns.db.intro = nil -- chosen on the first-run screen: it comes back in the new language
+			end
+			ReloadUI()
+		end,
+	})
+end
+
+-- The three choices of the language switch, for the settings and the first-run screen.
+function ns.LanguageSwitch(parent, again)
+	local choices = {}
+	for i, language in ipairs(ns.LANGUAGES) do
+		choices[i] = { language[1], language[2] or L.LANG_AUTO }
+	end
+	return Kit.Segments(parent, choices, function() return ns.db.lang or "auto" end, function(key)
+		ns.ChooseLanguage(key, again)
+	end)
+end
+
+local function buildSettings(parent)
+	local view = CreateFrame("Frame", nil, parent)
+	view:SetAllPoints(parent)
+	local scroll = Kit.Scroll(view)
+	scroll:SetAllPoints(view)
+	view.scroll = scroll
+	local content = scroll.content
+	local opt = ns.opt
+	local controls = {}
+	view.controls = controls -- by option name
+	local y = 0
+	local ROW = 40
+
+	local function section(text)
+		y = y - (y == 0 and 2 or 16)
+		local label = Kit.Caption(content, text)
+		label:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
+		y = y - 18
+	end
+
+	-- a gold name, a line of plain words under it, the control on the right
+	local function row(key, title, desc, control)
+		local name = Kit.Label(content, 12, C.gold)
+		name:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y - (desc and 5 or 13))
+		name:SetText(title)
+		if desc then
+			local sub = Kit.Label(content, 11, C.sub)
+			sub:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y - 21)
+			sub:SetWidth(INNER - 22 - control:GetWidth())
+			sub:SetText(desc)
+		end
+		control:SetPoint("RIGHT", content, "TOPRIGHT", -8, y - ROW / 2)
+		controls[key] = control
+		y = y - ROW
+	end
+
+	local function toggle(key, title, desc)
+		row(key, title, desc, Kit.Toggle(content, function() return opt[key] end, function(value) opt[key] = value end))
+	end
+
+	section(L.SEC_ALERT)
+	toggle("alert", L.OPT_ALERT, L.OPT_ALERT_D)
+	toggle("flash", L.OPT_FLASH, L.OPT_FLASH_D)
+	toggle("sound", L.OPT_SOUND, L.OPT_SOUND_D)
+	row("soundName", L.OPT_MELODY, L.OPT_MELODY_D, Kit.Select(content, {
+		items = ns.Alert.SoundItems(), width = 190, stay = true, -- stays open: try one after another
+		get = function() return opt.soundName end,
+		set = function(key)
+			opt.soundName = key
+			ns.Alert.PlaySound(key) -- hear it at once
+		end,
+	}))
+	row("scale", L.OPT_SCALE, nil, Kit.Slider(content, {
+		min = 0.6, max = 1.6, step = 0.05, width = 140,
+		get = function() return opt.scale end,
+		set = function(v) opt.scale = v ns.Alert.Refresh() end,
+		format = function(v) return math.floor(v * 100 + 0.5) .. "%" end,
+	}))
+	row("duration", L.OPT_DURATION, nil, Kit.Slider(content, {
+		min = 2, max = 10, step = 0.5, width = 140,
+		get = function() return opt.duration end,
+		set = function(v) opt.duration = v end,
+		format = function(v) return string.format(L.SECONDS, (string.format("%.1f", v):gsub("%.0$", ""))) end,
+	}))
+	row("cooldown", L.OPT_COOLDOWN, L.OPT_COOLDOWN_D, Kit.Slider(content, {
+		min = 15, max = 300, step = 15, width = 140,
+		get = function() return opt.cooldown end,
+		set = function(v) opt.cooldown = v end,
+		format = function(v) return string.format(L.SECONDS, v) end,
+	}))
+	toggle("marker", L.OPT_MARKER, L.OPT_MARKER_D)
+	toggle("chat", L.OPT_CHAT, L.OPT_CHAT_D)
+
+	-- try it, place it
+	local half = (INNER - 8 - 8) / 2
+	local test = Kit.Button(content, { text = L.BTN_TEST, icon = "play", iconSize = 11, style = "primary", w = half, h = 26, onClick = ns.Alert.Test })
+	test:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y - 8)
+	local move = Kit.Button(content, {
+		text = L.BTN_MOVE, icon = "move", iconSize = 12, style = "soft", w = half, h = 26,
+		tip = L.BTN_MOVE, tipBody = L.BTN_MOVE_TIP, tipAnchor = "ANCHOR_TOP",
+		onClick = function()
+			if ns.Alert.IsUnlocked() then ns.Alert.Lock() else ns.Alert.Unlock() end
+		end,
+	})
+	move:SetPoint("LEFT", test, "RIGHT", 8, 0)
+	view.test, view.move = test, move
+	y = y - 44
+
+	section(L.SEC_RECORD)
+	toggle("autoKill", L.OPT_AUTOKILL, L.OPT_AUTOKILL_D)
+	toggle("autoAssist", L.OPT_AUTOASSIST, L.OPT_AUTOASSIST_D)
+	toggle("death", L.OPT_DEATH, L.OPT_DEATH_D)
+	toggle("bg", L.OPT_BG, L.OPT_BG_D)
+
+	section(L.SEC_UI)
+	row("lang", L.OPT_LANG, L.OPT_LANG_D, ns.LanguageSwitch(content))
+	toggle("share", L.OPT_SHARE, L.OPT_SHARE_D)
+	row("minimap", L.OPT_MINIMAP, L.OPT_MINIMAP_D, Kit.Toggle(content, ns.MinimapShown, ns.SetMinimapShown))
+
+	scroll:SetHeights(CONTENT_H, -y + 8)
+	scroll.onScroll = function() controls.soundName:Close() end -- the menu would hang in the air
+
+	function view.Refresh()
+		for _, control in pairs(controls) do
+			control:Refresh()
+		end
+	end
+	return view
+end
+
+-- The window itself -------------------------------------------------------------------------------
+
+-- The one thing the addon cannot work without, said in words: the state is the coloured one.
+local function updateStatus()
+	if not win then
+		return
+	end
+	local on = ns.NameplatesOn() ~= false
+	win.status:SetText(L.STATUS_LABEL .. " |cff" .. ns.Hex(on and C.ok or C.amber) .. (on and L.STATE_ON or L.STATE_OFF) .. "|r")
+	win.fix:SetShown(not on)
+	win.version:SetShown(on) -- the two share the corner
+end
+
+local function showTab(key)
+	listView:SetShown(key == "list")
+	shareView:SetShown(key == "share")
+	settingsView:SetShown(key == "settings")
+	if key ~= "list" then
+		ns.Select(nil)
+	end
+	if key == "settings" then
+		settingsView.Refresh()
+	elseif key == "share" then
+		shareView.Refresh()
+	else
+		settingsView.controls.soundName:Close()
+		refreshList()
+	end
+end
+
+local function build()
+	win = Kit.Window({
+		name = "GayListFrame", onClose = function() ns.Toggle() end,
+		onMoved = function()
+			local cx, cy = win:GetCenter()
+			local ux, uy = UIParent:GetCenter()
+			if cx and cy and ux and uy then
+				ns.opt.winX, ns.opt.winY = math.floor(cx - ux + 0.5), math.floor(cy - uy + 0.5)
+				win:ClearAllPoints()
+				win:SetPoint("CENTER", UIParent, "CENTER", ns.opt.winX, ns.opt.winY)
+			end
+			if selected then
+				ns.Select(selected) -- the card may have to change sides
+			end
+		end,
+	})
+	win:SetSize(W, H)
+	win:SetPoint("CENTER", UIParent, "CENTER", ns.opt.winX or 0, ns.opt.winY or 20)
+
+	-- header: the logo, the name in gold, how many are on the list
+	local logo = Kit.Art(win, "logo", 26)
+	logo:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -12)
+	local title = Kit.Label(win, 15, C.gold)
+	title:SetPoint("LEFT", logo, "RIGHT", 9, 0)
+	title:SetText("Gay List")
+	win.count = Kit.Label(win, 13, C.mute)
+	win.count:SetPoint("LEFT", title, "RIGHT", 8, 0)
+
+	win.help = Kit.Button(win, {
+		icon = "info", w = 24, h = 24, iconSize = 14, style = "ghost",
+		tip = L.HELP_TIP, tipBody = L.HELP_TIP_BODY, tipAnchor = "ANCHOR_TOP",
+		onClick = function() ns.Intro() end,
+	})
+	win.help:SetPoint("RIGHT", win.close, "LEFT", -2, 0)
+
+	win.tabs = Kit.Tabs(win, {
+		{ "list", L.TAB_LIST, "list" }, { "share", L.TAB_SHARE, "users" }, { "settings", L.TAB_SETTINGS, "sliders" },
+	}, showTab)
+	win.tabs:SetPoint("TOPLEFT", win, "TOPLEFT", PAD - 8, -HEADER)
+
+	local body = CreateFrame("Frame", nil, win)
+	body:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -CONTENT_TOP)
+	body:SetSize(INNER, CONTENT_H)
+	listView = buildList(body)
+	shareView = ns.Share.BuildView(body, INNER, CONTENT_H)
+	settingsView = buildSettings(body)
+	win.list, win.share, win.settings = listView, shareView, settingsView
+
+	-- footer: can the addon see anything at all
+	win.status = Kit.Label(win, 11, C.sub)
+	win.status:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", PAD, 11)
+	win.fix = Kit.Button(win, {
+		text = L.STATUS_FIX, style = "soft", w = 84, h = 20, size = 11,
+		tip = L.STATUS_FIX, tipBody = L.STATUS_FIX_TIP, tipAnchor = "ANCHOR_TOP",
+		onClick = function() ns.EnableNameplates() updateStatus() end,
+	})
+	win.fix:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -PAD, 6)
+	local version = Kit.Label(win, 10, C.mute)
+	version:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -PAD, 11)
+	version:SetText("v" .. ns.VERSION)
+	win.version = version
+
+	win.tabs:Select("list", true)
+	showTab("list")
+	win:SetScript("OnHide", function() settingsView.controls.soundName:Close() end)
+
+	-- "5 min ago" and the nearby marks keep moving while the window is open
+	C_Timer.NewTicker(2, ns.Guard("refresh", function()
+		if win:IsShown() and listView:IsShown() then
+			layoutRows(listView.scroll.offset)
+			if selected and card and card:IsShown() and not card.note.focus then
+				fillCard()
+			end
+		end
+	end))
+end
+
+function ns.Open(tab)
+	if not win then
+		build()
+	end
+	if tab then
+		win.tabs:Select(tab, true)
+		showTab(tab)
+	end
+	updateStatus()
+	if listView:IsShown() then
+		refreshList()
+	end
+	Kit.FadeIn(win)
+end
+
+function ns.Toggle()
+	if win and win:IsShown() then
+		Kit.FadeOut(win)
+	else
+		ns.Open()
+	end
+end
+
+ns.On("LIST_CHANGED", function()
+	if win and win:IsShown() then
+		if selected and ns.db.players[selected.key] ~= selected then
+			ns.Select(nil)
+		end
+		if listView:IsShown() then
+			refreshList()
+		else
+			win.count:SetText(ns.Count())
+		end
+		if shareView:IsShown() then
+			shareView.Refresh()
+		end
+		if selected and card and card:IsShown() then
+			fillCard()
+		end
+	end
+end)
+
+ns.On("SHARE_STATUS", function()
+	if win and win:IsShown() and shareView:IsShown() then
+		shareView.Refresh()
+	end
+end)
+
+ns.On("PLATES_CHANGED", updateStatus)
+ns.On("MOVER_CLOSED", function()
+	if win and not win:IsShown() then
+		ns.Open("settings")
+	end
+end)
+
+-- An entry in the game's own Options > AddOns list: one button that opens this window.
+ns.On("LOGIN", function()
+	pcall(function()
+		local stub = CreateFrame("Frame")
+		local logo = Kit.Art(stub, "logo", 48)
+		logo:SetPoint("TOPLEFT", stub, "TOPLEFT", 24, -24)
+		local title = Kit.Label(stub, 20, C.gold)
+		title:SetPoint("LEFT", logo, "RIGHT", 14, 8)
+		title:SetText("Gay List")
+		local hint = Kit.Label(stub, 12, C.text)
+		hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+		hint:SetText(L.BLIZZ_HINT)
+		local open = Kit.Button(stub, {
+			text = L.BLIZZ_OPEN, style = "primary", w = 200, h = 28,
+			onClick = function()
+				-- close the game's panel first, open ours on the next frame
+				if SettingsPanel and SettingsPanel:IsShown() and not InCombatLockdown() then
+					HideUIPanel(SettingsPanel)
+				end
+				C_Timer.After(0, function() ns.Open("settings") end)
+			end,
+		})
+		open:SetPoint("TOPLEFT", logo, "BOTTOMLEFT", 0, -20)
+		stub.open = open
+		local category = Settings.RegisterCanvasLayoutCategory(stub, "Gay List")
+		Settings.RegisterAddOnCategory(category)
+	end)
+end)

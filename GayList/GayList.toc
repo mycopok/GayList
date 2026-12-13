@@ -1,0 +1,29 @@
+## Interface: 16001
+## Title: |cfff0303aG|r|cffff8a1fa|r|cffffe233y|r |cff2bd964L|r|cff2f8bffi|r|cffa855f7s|r|cfff0303at|r
+## Notes: Remembers the players who killed you and shouts a rainbow GAY DETECTED when one of them is nearby. /gay
+## Notes-ruRU: Запоминает тех, кто тебя убил, и показывает радужное GAY DETECTED, когда кто-то из списка рядом. /gay
+## Version: 1.0.2
+## Category-enUS: PvP
+## Category-ruRU: PvP
+## SavedVariables: GayListDB
+## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
+## IconTexture: Interface\AddOns\GayList\Media\Tex\icon
+## AddonCompartmentFunc: GayList_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: GayList_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: GayList_OnAddonCompartmentLeave
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+
+Locale.lua
+Core.lua
+Kit.lua
+Alert.lua
+Detect.lua
+Death.lua
+Share.lua
+Window.lua
+Intro.lua
+Launcher.lua

@@ -1,0 +1,8 @@
+# Every file is kept byte for byte as it lies in the game folder.
+* -text
+
+# "Download ZIP" and the source archives hold the addon and nothing around it.
+/.gitattributes export-ignore
+/.github export-ignore
+/README.md export-ignore
+/CHANGELOG.md export-ignore
