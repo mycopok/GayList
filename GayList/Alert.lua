@@ -13,7 +13,7 @@ local TEX = ns.MEDIA .. "Tex\\"
 -- The title is laid out letter by letter (each has its own colour and bounce). A letter is a
 -- picture, not text: as text the game left the A out on a friend's PC ("G Y DETECTED"). It does
 -- not draw a glyph that gets too big on the screen, and the A is the widest of these. The
--- pictures (tools/build_assets.py: white face, black edge and shadow) come in three sizes, the
+-- pictures (made by the build script: white face, black edge and shadow) come in three sizes, the
 -- set closest to the size on the screen is used. Positions are the letter centres in em units
 -- with kerning, measured from the font by the same script.
 local TITLE = "GAY DETECTED"

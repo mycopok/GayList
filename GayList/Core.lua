@@ -6,10 +6,10 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.5" -- the same as in GayList.toc
+ns.VERSION = "1.0.6" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
--- The one rainbow of the addon (tools/build_assets.py paints the textures with the same six).
+-- The one rainbow of the addon (the build script paints the textures with the same six).
 ns.RAINBOW = {
 	{ 0.941, 0.188, 0.227 }, -- red
 	{ 1.000, 0.541, 0.122 }, -- orange
@@ -142,6 +142,16 @@ end)
 
 function ns.After(seconds, label, fn)
 	C_Timer.After(seconds, ns.Guard(label, fn))
+end
+
+-- Something of ours the game refused to run: into the journal, so it is known from the file.
+for _, event in ipairs({ "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }) do
+	ns.Event(event, function(addon, what)
+		if R(addon) == ADDON then
+			ns.Log("ERROR %s: %s", event, tostring(R(what)))
+			ns.Fire("REFUSED")
+		end
+	end)
 end
 
 -- Names -----------------------------------------------------------------------------------
@@ -303,6 +313,7 @@ function ns.InitDB()
 	db.players = type(db.players) == "table" and db.players or {}
 	db.opt = type(db.opt) == "table" and db.opt or {}
 	db.log = type(db.log) == "table" and db.log or {}
+	db.trace = type(db.trace) == "table" and db.trace or {} -- the black box of Trace.lua
 	db.intro = type(db.intro) == "number" and db.intro or nil -- the first-run screen already shown
 	db.minimap = type(db.minimap) == "table" and db.minimap or {} -- the minimap button (LibDBIcon's format)
 	db.lang = ns.LOCALES[db.lang] and db.lang or nil -- nil: the language of the game client
@@ -696,21 +707,35 @@ end
 -- addon may write its own range at login, a fight may have been in the way). Nameplates that
 -- are off are switched on at login only: later the player may have hidden them with his key on
 -- purpose, and then one line in the chat says what that costs.
-local eyesAtLogin, platesWereOn = true, nil
+local eyesAtLogin, platesWereOn, eyesLogged = true, nil, nil
+
+-- The settings the eyes depend on, as the game has them at this moment.
+function ns.EyesLine()
+	local default
+	if C_CVar and C_CVar.GetCVarDefault then
+		local ok, value = pcall(C_CVar.GetCVarDefault, RANGE_CVAR)
+		default = ok and R(value) or nil
+	end
+	return string.format("enemy nameplates %s, always %s, range %s (default %s), enemy names %s", tostring(cvar("nameplateShowEnemies")),
+		tostring(cvar("nameplateShowAll")), tostring(cvar(RANGE_CVAR)), tostring(default), tostring(cvar("UnitNameEnemyPlayerName")))
+end
+
+-- In the journal at login and whenever one of them is changed, by whomever.
+local function logEyes()
+	local line = ns.EyesLine()
+	if line ~= eyesLogged then
+		eyesLogged = line
+		ns.Log("eyes: %s", line)
+	end
+end
 
 local function checkEyes()
 	if InCombatLockdown() then
 		return
 	end
+	logEyes()
 	if eyesAtLogin then
 		eyesAtLogin = false
-		local default
-		if C_CVar and C_CVar.GetCVarDefault then
-			local ok, value = pcall(C_CVar.GetCVarDefault, RANGE_CVAR)
-			default = ok and R(value) or nil
-		end
-		ns.Log("eyes: enemy nameplates %s, always %s, range %s (default %s), enemy names %s", tostring(cvar("nameplateShowEnemies")),
-			tostring(cvar("nameplateShowAll")), tostring(cvar(RANGE_CVAR)), tostring(default), tostring(cvar("UnitNameEnemyPlayerName")))
 		if ns.opt.plates and ns.NameplatesOn() == false then
 			ns.EnableNameplates()
 		end
@@ -726,6 +751,7 @@ local function checkEyes()
 	if ns.opt.range then
 		raiseRange()
 	end
+	logEyes()
 end
 
 ns.On("LOGIN", function()
