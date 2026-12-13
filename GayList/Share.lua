@@ -79,7 +79,7 @@ end
 
 -- Somebody else's data is read with the bytes spelled out, never with %a, %d, %s or %c: those
 -- follow the language of the system (see ns.Trim).
-local CONTROL = "%z\1-\31\127" -- inside a set: the control characters of ASCII
+local CONTROL = ns.CONTROL
 local HEX = "[0-9a-fA-F]"
 
 -- A text field: no control characters, no "|" (the game's escape codes start with it), no
@@ -100,9 +100,9 @@ local function plain(value, limit)
 end
 
 -- A player's name out of somebody else's data. Names hold letters only: anything with an
--- escape code, a control character or a digit in it is not a name.
+-- escape code, a control character or a digit in it is not a name (ns.NOT_NAME).
 local function playerName(raw)
-	if type(raw) ~= "string" or raw:find("[" .. CONTROL .. "|0-9]") then
+	if type(raw) ~= "string" or raw:find(ns.NOT_NAME) then
 		return nil
 	end
 	return ns.CleanName(plain(raw, 48), true)
@@ -266,18 +266,18 @@ function Share.Friends()
 	return list
 end
 
--- Takes a friend's list off ours. A player who has earned a place of his own by now (killed
--- us, was paid back, has our note) stays, as our own entry. Returns how many were removed.
+-- Takes a friend's list off ours. A player who is ours as well by now (ns.IsOwn: he killed us,
+-- was paid back, has our note, was added by hand) stays. Returns how many were removed.
 function Share.Drop(friendKey)
 	local players = ns.db.players
 	local gone = {}
 	for _, entry in pairs(players) do
 		if entry.from and ns.Key(entry.from) == friendKey then
-			if entry.kills == 0 and entry.assists == 0 and entry.revenge == 0 and not entry.note then
-				gone[#gone + 1] = entry
-			else
+			if ns.IsOwn(entry) then
 				entry.from, entry.fromKills, entry.fromNote, entry.fromAt = nil, nil, nil, nil
 				entry.source = (entry.kills > 0 and "kill") or (entry.assists > 0 and "assist") or "manual"
+			else
+				gone[#gone + 1] = entry
 			end
 		end
 	end

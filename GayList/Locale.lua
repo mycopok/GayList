@@ -579,9 +579,11 @@ local WORDS = {
 
 local LOCALES = { ru = ru, en = en }
 ns.LOCALES = LOCALES
-ns.LANGUAGES = { { "auto" }, { "ru", "Русский" }, { "en", "English" } } -- the choice in the settings
 
 local CLIENT = GetLocale() == "ruRU" and "ru" or "en"
+-- The choice in the settings. Russian is spelled in Russian letters only where the game's font is
+-- sure to have them: on the Russian client.
+ns.LANGUAGES = { { "auto" }, { "ru", CLIENT == "ru" and "Русский" or "Russian" }, { "en", "English" } }
 local current = LOCALES[CLIENT]
 
 -- "ru" or "en" for a saved choice; anything else means: as the game client.

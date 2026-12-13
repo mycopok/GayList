@@ -11,6 +11,7 @@ local STAY = 60 -- seconds on screen when nobody touches it
 local panel
 local party = {} -- { entry, killer } of the death on show
 local shownAt = 0
+local unsaved = false -- words typed into the note box that no entry holds yet
 
 local function close()
 	if panel then
@@ -20,10 +21,11 @@ local function close()
 end
 
 local function save()
-	local text = ns.Trim((panel.note.GetText():gsub("[\r\n]+", " ")))
-	if text == "" then
+	local text = ns.NoteText(panel.note.GetText())
+	if not text then
 		return
 	end
+	unsaved = false
 	local saved, kept = 0, 0
 	for _, member in ipairs(party) do
 		local entry = member.entry
@@ -90,7 +92,16 @@ local function build()
 	panel.more = Kit.Label(panel, 11, C.mute)
 
 	panel.caption = Kit.Caption(panel, "")
-	panel.note = Kit.Input(panel, { placeholder = L.DEATH_NOTE_HINT, max = 120, onEnter = save })
+	panel.note = Kit.Input(panel, {
+		placeholder = L.DEATH_NOTE_HINT, max = 120, onEnter = save,
+		onChange = function(_, byUser)
+			if byUser then
+				unsaved = true
+			end
+		end,
+	})
+	-- closed without saving: the words in the box are thrown away
+	panel:SetScript("OnHide", function() unsaved = false end)
 	panel.result = Kit.Label(panel, 11, C.sub)
 	panel.save = Kit.Button(panel, { text = L.DEATH_SAVE, style = "primary", w = (W - PAD * 2 - 8) / 2, h = 26, onClick = save })
 	panel.open = Kit.Button(panel, {
@@ -144,7 +155,10 @@ local function show(death)
 	panel.note:ClearAllPoints()
 	panel.note:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, y)
 	panel.note:SetWidth(W - PAD * 2)
-	panel.note:SetText("")
+	if not unsaved then
+		-- a note half typed when the next death came stays in the box: it goes to those now on show
+		panel.note:SetText("")
+	end
 	y = y - 26
 	panel.result:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, y - 6)
 	panel.result:SetText("")

@@ -29,10 +29,7 @@ local C = {
 Kit.C = C
 
 -- "ff6161": a colour as the game wants it inside a text.
-function Kit.Hex(color)
-	return string.format("%02x%02x%02x", math.floor(color[1] * 255 + 0.5), math.floor(color[2] * 255 + 0.5),
-		math.floor(color[3] * 255 + 0.5))
-end
+Kit.Hex = ns.Hex
 
 -- What a player on the list can have done, in the order it is shown everywhere: the field of his
 -- entry, the small glyph (list rows), the painted picture (card, banner), the colour of the

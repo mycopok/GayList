@@ -526,8 +526,7 @@ local function buildCard()
 		placeholder = L.NOTE_HINT, multiline = true, max = 120,
 		onChange = function(text, byUser)
 			if byUser and selected then
-				text = text:gsub("[\r\n]+", " ")
-				selected.note = text ~= "" and text or nil
+				selected.note = ns.NoteText(text)
 				layoutRows(listView.scroll.offset)
 			end
 		end,

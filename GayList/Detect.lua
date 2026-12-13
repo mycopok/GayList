@@ -2,7 +2,8 @@
 --
 -- The Forever client closes the combat log to addons, so everything comes from unit tokens:
 -- nameplates, target, focus and mouseover are read when they appear and once a second while
--- they stay. A death is explained by Blizzard's death recap, read half a second after it.
+-- they stay. A death is explained by Blizzard's death recap, read half a second after it and,
+-- when it is not there yet, once more at two seconds.
 
 local ADDON, ns = ...
 local L, R = ns.L, ns.R
@@ -11,13 +12,15 @@ local SCAN_INTERVAL = 1
 local TARGETING_WINDOW = 6 -- seconds before a death that "had you targeted" counts
 local GANG_WINDOW = 12 -- seconds before a death that "in combat with you in his target" counts
 local RECAP_DELAYS = { 0.5, 2 } -- the recap is filled in shortly after PLAYER_DEAD
+local RECAP_FRESH = 60 -- seconds: a recap whose last hit is older belongs to an earlier death
+local SAME_RECAP = 10 -- seconds: last hits this close in time are one and the same recap
 local SEEN_LIMIT = 3000
 
 local plates = {} -- unit -> true, the nameplates on screen
 local seenAt = {} -- key -> GetTime() of the last sighting of a listed player
 local targeting = {} -- key -> { at, fightAt, info }: enemies that had us targeted, and when in combat
 local byGuidSeen, byKeySeen, seenCount = {}, {}, 0 -- enemy players read this session
-local lastRecapID
+local spent = {} -- the recap that is used up: { id = the number in its link, stamp = the time of its last hit }
 ns.lastDeath = nil -- how the last death was resolved, for /gay debug
 
 -- Reading a unit ------------------------------------------------------------------------------
@@ -323,35 +326,65 @@ local function recapSource(event)
 	return nil
 end
 
--- Players of the latest death recap, most recent hit first. Second value says why not.
+-- A recap that was read for an earlier death, or given up on. Another number in its link:
+-- another recap. The same number, or none: the time of the last hit decides, and the number
+-- only when one of the two times is not known. (The link is asked for without a number, which
+-- the game's own code never does: should it then carry the same number every time, the times
+-- still tell a new recap from the old one.)
+local function isSpent(id, stamp)
+	if id and spent.id and id ~= spent.id then
+		return false
+	end
+	if stamp and spent.stamp then
+		return math.abs(stamp - spent.stamp) <= SAME_RECAP
+	end
+	return id ~= nil and id == spent.id
+end
+
+local function spend(id, stamp)
+	if stamp == nil and id ~= nil and id == spent.id then
+		stamp = spent.stamp -- the same recap again, its time not readable this once
+	end
+	spent.id, spent.stamp = id, stamp
+end
+
+-- Recap times are clock seconds: one from minutes ago is the recap of an earlier death. The
+-- clock may be the server's or this computer's, and the two can be minutes apart.
+local function tooOld(stamp)
+	if stamp < 1000000000 then
+		return false -- not a clock time: nothing to compare it with
+	end
+	local server = R(GetServerTime and GetServerTime() or nil)
+	if type(server) == "number" and math.abs(server - stamp) <= RECAP_FRESH then
+		return false
+	end
+	return math.abs(time() - stamp) > RECAP_FRESH
+end
+
+-- Players of the latest death recap, most recent hit first: list, "recap". Without a list the
+-- second value says why not: "unavailable" (no such thing in this client), "unreadable" (hidden
+-- from addons), "empty" (nothing in it, or not there at all), "stale" (it is an earlier death's).
+-- Then the recap's number and the time of its last hit, as far as they are known.
 local function readRecap()
 	if not (C_DeathRecap and C_DeathRecap.GetRecapEvents) then
 		return nil, "unavailable"
 	end
 	local id = recapID()
-	if id and id == lastRecapID then
-		return nil, "stale"
-	end
 	local ok, events = pcall(C_DeathRecap.GetRecapEvents)
-	if not ok or type(events) ~= "table" or ns.IsSecretTable(events) then
-		lastRecapID = id or lastRecapID -- this recap is spent: it must not be blamed on the next death
-		return nil, "unreadable"
+	if not ok or ns.IsSecretTable(events) then
+		return nil, "unreadable", id
 	end
-	local first = events[1]
+	local first = type(events) == "table" and events[1] or nil
 	if type(first) ~= "table" or ns.IsSecretTable(first) then
 		return nil, "empty", id
 	end
-	-- Recap times are epoch seconds of the server: one from minutes ago is the recap of an
-	-- earlier death.
 	local stamp = R(first.timestamp)
-	local now = R(GetServerTime and GetServerTime() or nil)
-	if type(now) ~= "number" then
-		now = time()
+	if type(stamp) ~= "number" then
+		stamp = nil
 	end
-	if type(stamp) == "number" and stamp > 1000000000 and math.abs(now - stamp) > 60 then
-		return nil, "stale"
+	if isSpent(id, stamp) or (stamp and tooOld(stamp)) then
+		return nil, "stale", id, stamp
 	end
-	lastRecapID = id
 	local list, known = {}, {}
 	for i = 1, math.min(#events, 20) do
 		local event = events[i]
@@ -365,7 +398,7 @@ local function readRecap()
 			list[#list + 1] = info
 		end
 	end
-	return list, "recap"
+	return list, "recap", id, stamp
 end
 
 local function isFeigning()
@@ -464,17 +497,23 @@ local function resolveDeath(context, attempt)
 		ns.lastDeath = { how = "alive again", at = context.at }
 		return
 	end
-	local list, how, emptyID = readRecap()
-	-- not there yet (old recap still shown, or a new one with nothing in it): look once more
-	if not list and (how == "stale" or how == "empty") and attempt < #RECAP_DELAYS then
+	local list, how, id, stamp = readRecap()
+	-- what the client really hands over, for the journal: the first deaths in a new client tell
+	ns.Log("recap look %d: %s, id %s, time %s (server %s, pc %s)", attempt, how, tostring(id), tostring(stamp),
+		tostring(R(GetServerTime and GetServerTime() or nil)), tostring(time()))
+	-- not there yet (the old recap still shown, a new one with nothing in it, hidden for now):
+	-- look once more
+	if not list and how ~= "unavailable" and attempt < #RECAP_DELAYS then
 		ns.After(RECAP_DELAYS[attempt + 1] - RECAP_DELAYS[attempt], "death", function()
 			resolveDeath(context, attempt + 1)
 		end)
 		return
 	end
+	if id or stamp then
+		spend(id, stamp) -- read, or given up on: it must not be blamed on the next death
+	end
 	local killerKnown = true
 	if not list then
-		lastRecapID = emptyID or lastRecapID
 		if #context.suspects == 1 then
 			-- The recap could not say. One enemy player had us targeted just before: him.
 			list, how = { context.suspects[1] }, "targeting (recap " .. how .. ")"

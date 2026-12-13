@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.2" -- the same as in GayList.toc
+ns.VERSION = "1.0.3" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (tools/build_assets.py paints the textures with the same six).
@@ -228,6 +228,11 @@ function ns.Trim(s)
 	return (s:gsub("^[ \t\r\n]+", ""):gsub("[ \t\r\n]+$", ""))
 end
 
+-- What no character name has in it: a control character, a digit, the bar the game's escape
+-- codes start with. Text typed by a person or sent by another player that has one is not a name.
+ns.CONTROL = "%z\1-\31\127" -- inside a set: the control characters of ASCII
+ns.NOT_NAME = "[" .. ns.CONTROL .. "|0-9]"
+
 -- A display name from anything a person typed or the game returned. fromGame keeps the
 -- game's own capitals; typed text becomes "Xxxx Yyyy". nil when nothing usable is left.
 function ns.CleanName(raw, fromGame)
@@ -236,7 +241,7 @@ function ns.CleanName(raw, fromGame)
 	end
 	local s = raw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 	s = s:gsub("[ \t%-]+", " "):gsub("^ ", ""):gsub(" $", "")
-	if s == "" or #s > 64 then
+	if s == "" or #s > 64 or (not fromGame and s:find(ns.NOT_NAME)) then
 		return nil
 	end
 	local parts = {}
@@ -340,9 +345,13 @@ function ns.Count()
 	return n
 end
 
--- Our own entry, not one that came with a friend's list.
+-- Our own entry, not one that is on the list only because a friend's list has it. A player from
+-- a friend's list becomes ours as well once he has earned a place of his own: he killed us or
+-- was in on it, we paid him back, we wrote a note about him or added him by hand ourselves.
+-- Only our own entries are sent to friends, and they stay when the friend's list is taken off.
 function ns.IsOwn(entry)
-	return entry.from == nil
+	return entry.from == nil or entry.source ~= "friend" or entry.kills > 0 or entry.assists > 0 or entry.revenge > 0
+		or (entry.note or "") ~= ""
 end
 
 -- The entry of a player read from the game (info = { name, key, guid, ... }).
@@ -445,6 +454,9 @@ function ns.AddManual(name)
 		end
 	end
 	local entry, isNew = ns.Add(name, "manual", info)
+	if not isNew and not ns.IsOwn(entry) then
+		entry.source, isNew = "manual", true -- he was here from a friend's list only: now he is ours as well
+	end
 	if info and ns.MarkSeen then
 		ns.MarkSeen(entry.key) -- the target is standing right here: no alert for the player just added
 	end
@@ -453,6 +465,12 @@ function ns.AddManual(name)
 end
 
 -- Text helpers ----------------------------------------------------------------------------
+
+-- A note as it is kept: one line, no spaces around. nil when nothing is left of it.
+function ns.NoteText(raw)
+	local text = ns.Trim((raw:gsub("[\r\n]+", " ")))
+	return text ~= "" and text or nil
+end
 
 function ns.Zone()
 	local zone = R(GetRealZoneText and GetRealZoneText() or nil)
@@ -636,8 +654,7 @@ SlashCmdList["GAYLIST"] = ns.Guard("slash", function(message)
 			ns.Print(result)
 		end
 	elseif command == "del" or command == "remove" or command == "удалить" then
-		local name = ns.CleanName(rest)
-		local entry = name and ns.db.players[ns.Key(name)]
+		local entry = ns.db.players[ns.Key(rest)]
 		if entry then
 			ns.Remove(entry)
 			ns.Print(string.format(L.REMOVED, entry.name))
