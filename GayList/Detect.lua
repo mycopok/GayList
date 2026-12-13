@@ -1,9 +1,10 @@
 -- Gay List: eyes. Who is around, who killed you, whom you paid back.
 --
 -- The Forever client closes the combat log to addons, so everything comes from unit tokens:
--- nameplates, target, focus and mouseover are read when they appear and once a second while
--- they stay. A death is explained by Blizzard's death recap, read half a second after it and,
--- when it is not there yet, once more at two seconds.
+-- every nameplate, our target, focus and mouseover, and whatever the group has in target are
+-- read when they appear and once a second while they stay. A death is explained by Blizzard's
+-- death recap, read half a second after it and, when it is not there yet, once more at two
+-- seconds.
 
 local ADDON, ns = ...
 local L, R = ns.L, ns.R
@@ -16,7 +17,29 @@ local RECAP_FRESH = 60 -- seconds: a recap whose last hit is older belongs to an
 local SAME_RECAP = 10 -- seconds: last hits this close in time are one and the same recap
 local SEEN_LIMIT = 3000
 
-local plates = {} -- unit -> true, the nameplates on screen
+-- Where an enemy player can turn up. The nameplates: the game shows 40 at most.
+local PLATES = {}
+for i = 1, 40 do
+	PLATES[i] = "nameplate" .. i
+end
+-- The rest, each with the word the journal has for it.
+local OTHERS = {
+	{ "target", "target" }, { "focus", "focus" }, { "mouseover", "mouseover" }, { "softenemy", "soft target" },
+	{ "targettarget", "target of target" }, { "focustarget", "target of target" }, { "pettarget", "target of target" },
+}
+for i = 1, 4 do
+	OTHERS[#OTHERS + 1] = { "party" .. i .. "target", "group" }
+end
+for i = 1, 40 do
+	OTHERS[#OTHERS + 1] = { "raid" .. i .. "target", "group" }
+end
+
+-- This session, for /gay debug and the journal: nameplates that came into view (the forbidden
+-- ones apart: those an addon may read but not touch), player nameplates whose name the game
+-- kept back, and how each enemy player was first read and each listed one sighted.
+local stats = { plates = 0, forbidden = 0, hidden = 0, first = {}, sighted = {} }
+local hiddenOn = {} -- unit -> true: its hidden name is counted already
+
 local seenAt = {} -- key -> GetTime() of the last sighting of a listed player
 local targeting = {} -- key -> { at, fightAt, info }: enemies that had us targeted, and when in combat
 local byGuidSeen, byKeySeen, seenCount = {}, {}, 0 -- enemy players read this session
@@ -25,16 +48,26 @@ ns.lastDeath = nil -- how the last death was resolved, for /gay debug
 
 -- Reading a unit ------------------------------------------------------------------------------
 
+local function exists(unit)
+	local ok, there = pcall(UnitExists, unit)
+	return ok and R(there) == true
+end
+
 -- What the game lets us read about a player unit: { name, key, guid, class, classLoc, race,
--- raceFile, level, guild, guildKnown, enemy }. nil for creatures, for ourselves and for hidden names.
+-- raceFile, level, guild, guildKnown, enemy }. nil for creatures, for ourselves and for hidden
+-- names. The second value: true for an enemy read for the first time this session, "hidden" for
+-- a player whose name the game keeps back.
 local function readUnit(unit)
-	if not R(UnitExists(unit)) or not R(UnitIsPlayer(unit)) then
+	if not exists(unit) or not R(UnitIsPlayer(unit)) then
 		return nil
 	end
 	local first, surname = UnitName(unit)
 	first, surname = R(first), R(surname)
-	if type(first) ~= "string" or first == "" or first == UNKNOWNOBJECT then
-		return nil
+	if type(first) ~= "string" then
+		return nil, "hidden"
+	end
+	if first == "" or first == UNKNOWNOBJECT then
+		return nil -- not loaded yet: the next look has it
 	end
 	if type(surname) == "string" and surname ~= "" then
 		first = first .. " " .. surname
@@ -80,7 +113,8 @@ local function readUnit(unit)
 	end
 
 	-- Enemies are kept for the session: the death recap often carries only a GUID.
-	if info.enemy and not byKeySeen[key] then
+	local fresh = info.enemy and not byKeySeen[key]
+	if fresh then
 		if seenCount >= SEEN_LIMIT then
 			byGuidSeen, byKeySeen, seenCount = {}, {}, 0
 		end
@@ -90,7 +124,7 @@ local function readUnit(unit)
 	if info.enemy and guid then
 		byGuidSeen[guid] = info
 	end
-	return info
+	return info, fresh or nil
 end
 ns.ReadUnit = readUnit
 
@@ -105,8 +139,8 @@ function ns.IsNear(entry)
 	return at ~= nil and GetTime() - at <= SCAN_INTERVAL * 2.5
 end
 
--- A player from the list is in view.
-local function sight(info)
+-- A player from the list is in view. via: the word for where he was read.
+local function sight(info, via)
 	local entry, partial = ns.Match(info)
 	if not entry then
 		return nil
@@ -124,7 +158,8 @@ local function sight(info)
 		seenAt[entry.key] = now
 	end
 	if not previous or now - previous > ns.opt.cooldown then
-		ns.Log("sighting %s (%s)", info.name, partial and "first name" or "listed")
+		ns.Log("sighting %s (%s) by %s", info.name, partial and "first name" or "listed", via)
+		stats.sighted[via] = (stats.sighted[via] or 0) + 1
 		if ns.opt.chat then
 			local line = string.format(L.CHAT_SPOTTED, "|cff" .. ns.ClassHex(info.class or entry.class) .. info.name .. "|r")
 			if entry.kills > 0 then
@@ -213,9 +248,17 @@ end
 
 -- Scanning ------------------------------------------------------------------------------------
 
-local function scanUnit(unit, isPlate)
-	local info = readUnit(unit)
-	local entry = info and sight(info)
+local function scanUnit(unit, via)
+	local info, note = readUnit(unit)
+	if note == true then
+		stats.first[via] = (stats.first[via] or 0) + 1
+	end
+	local isPlate = via == "nameplate"
+	if isPlate and note == "hidden" and not hiddenOn[unit] then
+		hiddenOn[unit] = true
+		stats.hidden = stats.hidden + 1
+	end
+	local entry = info and sight(info, via)
 	if isPlate then
 		setMarker(unit, entry ~= nil)
 	end
@@ -224,17 +267,24 @@ local function scanUnit(unit, isPlate)
 	end
 end
 
+-- The nameplates are asked for by their tokens, not kept from the events: one the game showed
+-- without telling, or showed before the addon was listening, is read all the same.
 local function scanAll()
-	for unit in pairs(plates) do
-		if R(UnitExists(unit)) then
-			scanUnit(unit, true)
+	for i = 1, #PLATES do
+		local unit = PLATES[i]
+		if exists(unit) then
+			scanUnit(unit, "nameplate")
 		else
-			plates[unit] = nil
+			hiddenOn[unit] = nil
 			setMarker(unit, false)
 		end
 	end
-	scanUnit("target")
-	scanUnit("focus")
+	for i = 1, #OTHERS do
+		local unit = OTHERS[i][1]
+		if exists(unit) then
+			scanUnit(unit, OTHERS[i][2])
+		end
+	end
 	local now = GetTime()
 	for key, seen in pairs(targeting) do
 		if now - seen.at > 60 then
@@ -243,28 +293,55 @@ local function scanAll()
 	end
 end
 
-ns.Event("NAME_PLATE_UNIT_ADDED", function(unit)
-	if type(unit) ~= "string" then
-		return
+-- A nameplate came into view: read at once, the next second would be late for the alert.
+local function plateAdded(counter)
+	return function(unit)
+		stats[counter] = stats[counter] + 1
+		if type(R(unit)) == "string" then
+			scanUnit(unit, "nameplate")
+		end
 	end
-	plates[unit] = true
-	scanUnit(unit, true)
-end)
+end
 
-ns.Event("NAME_PLATE_UNIT_REMOVED", function(unit)
-	if type(unit) ~= "string" then
-		return
+local function plateRemoved(unit)
+	if type(R(unit)) == "string" then
+		hiddenOn[unit] = nil
+		setMarker(unit, false)
 	end
-	plates[unit] = nil
-	setMarker(unit, false)
-end)
+end
 
-ns.Event("PLAYER_TARGET_CHANGED", function() scanUnit("target") end)
-ns.Event("PLAYER_FOCUS_CHANGED", function() scanUnit("focus") end)
-ns.Event("UPDATE_MOUSEOVER_UNIT", function() scanUnit("mouseover") end)
+ns.Event("NAME_PLATE_UNIT_ADDED", plateAdded("plates"))
+ns.Event("NAME_PLATE_UNIT_REMOVED", plateRemoved)
+-- A nameplate the game does not let addons touch still has a unit to read: no flag on it, the alert all the same.
+ns.Event("FORBIDDEN_NAME_PLATE_UNIT_ADDED", plateAdded("forbidden"))
+ns.Event("FORBIDDEN_NAME_PLATE_UNIT_REMOVED", plateRemoved)
+
+ns.Event("PLAYER_TARGET_CHANGED", function() scanUnit("target", "target") end)
+ns.Event("PLAYER_FOCUS_CHANGED", function() scanUnit("focus", "focus") end)
+ns.Event("UPDATE_MOUSEOVER_UNIT", function() scanUnit("mouseover", "mouseover") end)
+ns.Event("PLAYER_SOFT_ENEMY_CHANGED", function() scanUnit("softenemy", "soft target") end)
 
 ns.On("LOGIN", function()
 	C_Timer.NewTicker(SCAN_INTERVAL, ns.Guard("scan", scanAll))
+end)
+
+-- What the eyes saw this session, in one line.
+local function sessionLine()
+	local function counts(t)
+		local parts = {}
+		for via, n in pairs(t) do
+			parts[#parts + 1] = via .. " " .. n
+		end
+		table.sort(parts)
+		return #parts > 0 and table.concat(parts, ", ") or "none"
+	end
+	return string.format("nameplates shown %d (forbidden %d, hidden names %d); enemy players first read by: %s; sighted by: %s",
+		stats.plates + stats.forbidden, stats.forbidden, stats.hidden, counts(stats.first), counts(stats.sighted))
+end
+
+-- The journal keeps it, so the next look at the saved file tells how the players were found.
+ns.Event("PLAYER_LOGOUT", function()
+	ns.Log("session: %s", sessionLine())
 end)
 
 -- Dying ---------------------------------------------------------------------------------------
@@ -604,11 +681,14 @@ end)
 
 function ns.Debug()
 	local plateCount = 0
-	for _ in pairs(plates) do
-		plateCount = plateCount + 1
+	for i = 1, #PLATES do
+		if exists(PLATES[i]) then
+			plateCount = plateCount + 1
+		end
 	end
-	ns.Print(string.format("v%s, list %d, nameplates %d, enemies seen %d, nameplates on: %s", ns.VERSION, ns.Count(),
-		plateCount, seenCount, tostring(ns.NameplatesOn())))
+	ns.Print(string.format("v%s, list %d, nameplates %d, enemies seen %d, nameplates on: %s, range %s", ns.VERSION, ns.Count(),
+		plateCount, seenCount, tostring(ns.NameplatesOn()), tostring(ns.PlateRange())))
+	ns.Print(sessionLine())
 	local death = ns.lastDeath
 	if death then
 		ns.Print("last death: " .. tostring(death.how) .. (death.count and (", players " .. death.count) or ""))

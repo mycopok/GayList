@@ -482,10 +482,9 @@ function Kit.Toggle(parent, get, set)
 	end
 
 	b:SetScript("OnClick", function()
-		local value = not get()
-		set(value)
+		set(not get())
 		Kit.Click()
-		Kit.Tween(b, b.p, value and 1 or 0, 0.16, paint)
+		Kit.Tween(b, b.p, get() and 1 or 0, 0.16, paint) -- where it really is: a change may be refused
 	end)
 	b:Refresh()
 	return b

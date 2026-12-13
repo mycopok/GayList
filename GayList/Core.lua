@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.4" -- the same as in GayList.toc
+ns.VERSION = "1.0.5" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (tools/build_assets.py paints the textures with the same six).
@@ -273,6 +273,8 @@ local DEFAULTS = {
 	alertX = 0, -- banner centre, from the centre of the screen
 	alertY = 200,
 	marker = true, -- flag above the nameplate
+	plates = true, -- enemy nameplates are switched on at login when they are off
+	range = true, -- nameplates are asked to show as far as the game allows
 	chat = true,
 	autoKill = true, -- add whoever lands the killing blow
 	autoAssist = true, -- add the whole gang: everyone who hit you or had you targeted in combat
@@ -567,7 +569,26 @@ function ns.Describe(entry, withGuild)
 	return table.concat(parts, ", ")
 end
 
--- Enemy nameplates: the only way the addon sees who is around ---------------------------------
+-- Enemy nameplates: the addon's eyes -------------------------------------------------------------
+-- The game hands an addon a player only through a unit token, and for a stranger nearby the one
+-- token there is comes with his nameplate. So the two settings that show enemy nameplates must
+-- be on, and the distance at which the game draws a nameplate is the distance the addon sees at.
+
+local RANGE_CVAR = "nameplateMaxDistance"
+local RANGE_WANTED = 60 -- yards: what the modern game draws at. A client that allows less keeps its own most.
+local EYES_EVERY = 10 -- seconds between the looks at the settings
+
+local function cvar(name)
+	if not (C_CVar and C_CVar.GetCVar) then
+		return nil
+	end
+	local ok, value = pcall(C_CVar.GetCVar, name)
+	value = ok and R(value) or nil
+	if type(value) == "number" then
+		value = tostring(value)
+	end
+	return type(value) == "string" and value or nil
+end
 
 local function cvarBool(name)
 	if not (C_CVar and C_CVar.GetCVarBool) then
@@ -578,6 +599,12 @@ local function cvarBool(name)
 		return R(value)
 	end
 	return nil
+end
+
+local function setCVar(name, value)
+	if C_CVar and C_CVar.SetCVar then
+		pcall(C_CVar.SetCVar, name, value)
+	end
 end
 
 -- true when both "enemy nameplates" and "always show nameplates" are on; nil when unknown.
@@ -595,13 +622,116 @@ function ns.EnableNameplates()
 		return false
 	end
 	for _, name in ipairs({ "nameplateShowEnemies", "nameplateShowAll" }) do
-		pcall(C_CVar.SetCVar, name, "1")
+		setCVar(name, "1")
 	end
 	local on = ns.NameplatesOn() ~= false
 	ns.Print(on and L.PLATES_DONE or L.PLATES_FAILED)
 	ns.Fire("PLATES_CHANGED")
 	return on
 end
+
+-- How far the game draws a nameplate, in yards; nil when it will not say.
+function ns.PlateRange()
+	local value = cvar(RANGE_CVAR)
+	return value and tonumber(value) or nil
+end
+
+-- Asks the game for the long range, the plain way any setting is changed. What comes back is
+-- the client's own limit: a value it cut or refused is not asked for again this session.
+local rangeLimit
+
+local function raiseRange()
+	local now = ns.PlateRange()
+	if not now or now >= RANGE_WANTED or (rangeLimit and now >= rangeLimit) then
+		return
+	end
+	setCVar(RANGE_CVAR, tostring(RANGE_WANTED))
+	local got = ns.PlateRange() or now
+	if got < now then
+		setCVar(RANGE_CVAR, tostring(now)) -- never shorter than it was
+		got = ns.PlateRange() or now
+	end
+	rangeLimit = got
+	ns.Log("range: asked %d, was %s, now %s", RANGE_WANTED, tostring(now), tostring(got))
+	if got > now then
+		ns.db.rangeWas = ns.db.rangeWas or now
+		if not ns.db.rangeSaid then
+			ns.db.rangeSaid = true -- said once for good: another addon may put the old value back at every login
+			ns.Print(string.format(L.RANGE_RAISED, got, now))
+		end
+		ns.Fire("PLATES_CHANGED")
+	end
+end
+
+-- The two switches of the settings window. false: not now, the game bars these settings in a fight.
+function ns.SetKeepPlates(on)
+	if on and ns.NameplatesOn() == false and not ns.EnableNameplates() then
+		return false
+	end
+	ns.opt.plates = on
+	return true
+end
+
+function ns.SetLongRange(on)
+	if InCombatLockdown() then
+		ns.Print(L.PLATES_COMBAT)
+		return false
+	end
+	ns.opt.range = on
+	if on then
+		raiseRange()
+	elseif ns.db.rangeWas then
+		-- back to what it was before the addon touched it
+		local now = ns.PlateRange()
+		if now and now > ns.db.rangeWas then
+			setCVar(RANGE_CVAR, tostring(ns.db.rangeWas))
+		end
+		ns.db.rangeWas, rangeLimit = nil, nil
+		ns.Fire("PLATES_CHANGED")
+	end
+	return true
+end
+
+-- What the options promise is put in place: at login, and again every few seconds (another
+-- addon may write its own range at login, a fight may have been in the way). Nameplates that
+-- are off are switched on at login only: later the player may have hidden them with his key on
+-- purpose, and then one line in the chat says what that costs.
+local eyesAtLogin, platesWereOn = true, nil
+
+local function checkEyes()
+	if InCombatLockdown() then
+		return
+	end
+	if eyesAtLogin then
+		eyesAtLogin = false
+		local default
+		if C_CVar and C_CVar.GetCVarDefault then
+			local ok, value = pcall(C_CVar.GetCVarDefault, RANGE_CVAR)
+			default = ok and R(value) or nil
+		end
+		ns.Log("eyes: enemy nameplates %s, always %s, range %s (default %s), enemy names %s", tostring(cvar("nameplateShowEnemies")),
+			tostring(cvar("nameplateShowAll")), tostring(cvar(RANGE_CVAR)), tostring(default), tostring(cvar("UnitNameEnemyPlayerName")))
+		if ns.opt.plates and ns.NameplatesOn() == false then
+			ns.EnableNameplates()
+		end
+	end
+	local on = ns.NameplatesOn() ~= false
+	if platesWereOn ~= nil and on ~= platesWereOn then
+		if not on then
+			ns.Print(L.PLATES_HINT)
+		end
+		ns.Fire("PLATES_CHANGED")
+	end
+	platesWereOn = on
+	if ns.opt.range then
+		raiseRange()
+	end
+end
+
+ns.On("LOGIN", function()
+	ns.After(1, "eyes", checkEyes) -- before the start screen and the welcome line: both say how things stand
+	C_Timer.NewTicker(EYES_EVERY, ns.Guard("eyes", checkEyes))
+end)
 
 -- Start -----------------------------------------------------------------------------------
 

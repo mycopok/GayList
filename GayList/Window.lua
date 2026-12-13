@@ -719,6 +719,11 @@ local function buildSettings(parent)
 	view.test, view.move = test, move
 	y = y - 44
 
+	-- the addon's eyes: both switches change settings of the game, so each has its own function
+	section(L.SEC_EYES)
+	row("plates", L.OPT_PLATES, L.OPT_PLATES_D, Kit.Toggle(content, function() return opt.plates end, ns.SetKeepPlates))
+	row("range", L.OPT_RANGE, L.OPT_RANGE_D, Kit.Toggle(content, function() return opt.range end, ns.SetLongRange))
+
 	section(L.SEC_RECORD)
 	toggle("autoKill", L.OPT_AUTOKILL, L.OPT_AUTOKILL_D)
 	toggle("autoAssist", L.OPT_AUTOASSIST, L.OPT_AUTOASSIST_D)
@@ -749,7 +754,9 @@ local function updateStatus()
 		return
 	end
 	local on = ns.NameplatesOn() ~= false
-	win.status:SetText(L.STATUS_LABEL .. " |cff" .. ns.Hex(on and C.ok or C.amber) .. (on and L.STATE_ON or L.STATE_OFF) .. "|r")
+	local range = on and ns.PlateRange()
+	win.status:SetText(L.STATUS_LABEL .. " |cff" .. ns.Hex(on and C.ok or C.amber) .. (on and L.STATE_ON or L.STATE_OFF) .. "|r"
+		.. (range and (", " .. string.format(L.STATUS_RANGE, range)) or ""))
 	win.fix:SetShown(not on)
 	win.version:SetShown(on) -- the two share the corner
 end
