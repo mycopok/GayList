@@ -616,6 +616,9 @@ function ns.Debug()
 	if ns.lastError then
 		ns.Print("last error: " .. ns.lastError)
 	end
+	if ns.fontError then
+		ns.Print("fonts: one file for every alphabet (" .. ns.fontError .. ")")
+	end
 	if ns.missingEvents then
 		ns.Print("events the client does not know: " .. table.concat(ns.missingEvents, ", "))
 	end

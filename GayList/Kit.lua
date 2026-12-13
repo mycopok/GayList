@@ -202,9 +202,52 @@ function Kit.Smooth(tex)
 	return tex
 end
 
+-- Fonts. The game's own text font is a family: one file for each alphabet (Latin, Russian,
+-- Korean, two Chinese), and the game draws a text with the file that has its letters. A text
+-- given one file by hand (SetFont) is drawn with that file only: on the English client, whose
+-- file is the Latin one, Russian names came out as empty boxes. So our texts get families as
+-- well, made of the very files the game's standard font uses, in our own sizes.
+local ALPHABETS = { "roman", "korean", "simplifiedchinese", "traditionalchinese", "russian" }
+local families = {} -- "12 OUTLINE" -> font object; false when this client cannot make one
+
+local function family(size, flags)
+	local id = size .. " " .. flags
+	local font = families[id]
+	if font == nil then
+		local ok, made = pcall(function()
+			local members = {}
+			for _, alphabet in ipairs(ALPHABETS) do
+				local file = GameFontNormal:GetFontObjectForAlphabet(alphabet):GetFont()
+				if type(file) == "string" then
+					members[#members + 1] = { alphabet = alphabet, file = file, height = size, flags = flags }
+				end
+			end
+			local object = CreateFontFamily("GayListFont" .. (id:gsub("[^0-9A-Z]", "_")), members)
+			object:SetTextColor(1, 1, 1, 1) -- as a text with a plain file starts: white
+			return object
+		end)
+		font = ok and made or false
+		if not font and not ns.fontError then
+			ns.fontError = tostring(made) -- for /gay debug: the texts fall back to the one file
+		end
+		families[id] = font
+	end
+	return font
+end
+
+-- The font of a text or of an input box.
+local function setFont(object, size, flags)
+	local font = family(size, flags)
+	if font then
+		object:SetFontObject(font)
+	else
+		object:SetFont(STANDARD_TEXT_FONT, size, flags)
+	end
+end
+
 function Kit.Font(fs, size, flags)
 	flags = flags or ""
-	fs:SetFont(STANDARD_TEXT_FONT, size, flags)
+	setFont(fs, size, flags)
 	if flags == "" then
 		-- the one-pixel shadow the game's own texts have
 		fs:SetShadowColor(0, 0, 0, 0.85)
@@ -841,7 +884,7 @@ function Kit.Input(parent, o)
 	edit:SetAutoFocus(false)
 	edit:SetMultiLine(o.multiline and true or false)
 	edit:SetMaxLetters(o.max or 40)
-	edit:SetFont(STANDARD_TEXT_FONT, 12, "")
+	setFont(edit, 12, "")
 	edit:SetTextColor(C.text[1], C.text[2], C.text[3])
 	if o.multiline then
 		box:SetClipsChildren(true)
