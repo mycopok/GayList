@@ -7,14 +7,13 @@
 -- data is checked and cut to size before it is kept.
 
 local ADDON, ns = ...
-local L, R, Kit = ns.L, ns.R, ns.Kit
+local L, R, Kit, Net = ns.L, ns.R, ns.Kit, ns.Net
 local C = Kit.C
 
 local Share = {}
 ns.Share = Share
 
 local FORMAT = 1 -- the number in the code's mark; a newer one is refused with "update the addon"
-local PREFIX = "GayList" -- the addon message prefix
 local PIECE = 220 -- characters of the code in one addon message (the game's limit is 255 bytes)
 local MAX_ENTRIES = 500
 local ANSWER_WAIT = 180 -- seconds for the friend to answer: addon messages can be slow on this realm
@@ -77,87 +76,15 @@ local function checksum(data)
 	return string.format("%04x%04x", b, a)
 end
 
--- Somebody else's data is read with the bytes spelled out, never with %a, %d, %s or %c: those
--- follow the language of the system (see ns.Trim).
-local CONTROL = ns.CONTROL
 local HEX = "[0-9a-fA-F]"
+local plain, playerName = Net.Plain, Net.Name
 
--- A text field: no control characters, no "|" (the game's escape codes start with it), no
--- spaces around, at most limit bytes without cutting a letter in half. nil when nothing is left.
-local function plain(value, limit)
-	if type(value) ~= "string" then
-		return nil
-	end
-	value = ns.Trim((value:gsub("[" .. CONTROL .. "|]", " ")))
-	if #value > limit then
-		local i = limit
-		while i > 0 and value:byte(i + 1) >= 128 and value:byte(i + 1) < 192 do
-			i = i - 1
-		end
-		value = ns.Trim(value:sub(1, i))
-	end
-	return value ~= "" and value or nil
+-- A text as a code, and back. nil and the key of the text that says what is wrong.
+function Share.Pack(payload)
+	return "!GL" .. FORMAT .. "!" .. checksum(payload) .. encode64(payload)
 end
 
--- A player's name out of somebody else's data. Names hold letters only: anything with an
--- escape code, a control character or a digit in it is not a name (ns.NOT_NAME).
-local function playerName(raw)
-	if type(raw) ~= "string" or raw:find(ns.NOT_NAME) then
-		return nil
-	end
-	return ns.CleanName(plain(raw, 48), true)
-end
-
-local function ownEntries()
-	local own = {}
-	for _, entry in pairs(ns.db.players) do
-		if ns.IsOwn(entry) then
-			own[#own + 1] = entry
-		end
-	end
-	table.sort(own, function(a, b) return a.key < b.key end)
-	for i = #own, MAX_ENTRIES + 1, -1 do
-		own[i] = nil
-	end
-	return own
-end
-
-function Share.OwnCount()
-	return #ownEntries()
-end
-
--- Our own entries as a code. Returns code, number of entries.
-function Share.Export()
-	local own = ownEntries()
-	local lines = { (plain(ns.myName, 48) or "") .. "\t" .. #own }
-	for _, entry in ipairs(own) do
-		lines[#lines + 1] = table.concat({
-			plain(entry.name, 48) or "",
-			entry.guid or "",
-			entry.class or "",
-			entry.raceFile or "",
-			plain(entry.race, 30) or "",
-			entry.level or "",
-			plain(entry.guild, 48) or "",
-			entry.kills or 0,
-			ns.opt.shareNotes and plain(entry.note, 120) or "",
-		}, "\t")
-	end
-	local payload = table.concat(lines, "\n")
-	return "!GL" .. FORMAT .. "!" .. checksum(payload) .. encode64(payload), #own
-end
-
-local function fields(line)
-	local out = {}
-	for field in (line .. "\t"):gmatch("(.-)\t") do
-		out[#out + 1] = field
-	end
-	return out
-end
-
--- Reads a code. Returns { from = the sender's name or nil, list = { info } }, or nil and the
--- key of the text that says what is wrong. Every info is safe to keep: checked and cut to size.
-function Share.Parse(code)
+function Share.Unpack(code)
 	if type(code) ~= "string" then
 		return nil, "CODE_BAD"
 	end
@@ -173,6 +100,118 @@ function Share.Parse(code)
 	if not payload or checksum(payload) ~= sum:lower() then
 		return nil, "CODE_BAD"
 	end
+	return payload
+end
+
+Share.Sum, Share.Encode, Share.Decode = checksum, encode64, decode64
+
+local function ownEntries()
+	local own = {}
+	for _, entry in pairs(ns.db.players) do
+		if ns.IsOwn(entry) then
+			own[#own + 1] = entry
+		end
+	end
+	table.sort(own, function(a, b) return a.key < b.key end)
+	for i = #own, MAX_ENTRIES + 1, -1 do
+		own[i] = nil
+	end
+	return own
+end
+
+Share.Own = ownEntries
+
+-- One player as a line of a list: nine fields with tabs between them. notes: his note goes too.
+function Share.Line(entry, notes)
+	return table.concat({
+		plain(entry.name, 48) or "",
+		entry.guid or "",
+		entry.class or "",
+		entry.raceFile or "",
+		plain(entry.race, 30) or "",
+		entry.level or "",
+		plain(entry.guild, 48) or "",
+		entry.kills or 0,
+		notes and plain(entry.note, 120) or "",
+	}, "\t")
+end
+
+function Share.OwnCount()
+	return #ownEntries()
+end
+
+-- Our own entries as a code. Returns code, number of entries.
+function Share.Export()
+	local own = ownEntries()
+	local lines = { (plain(ns.myName, 48) or "") .. "\t" .. #own }
+	for _, entry in ipairs(own) do
+		lines[#lines + 1] = Share.Line(entry, ns.opt.shareNotes)
+	end
+	return Share.Pack(table.concat(lines, "\n")), #own
+end
+
+local function fields(line)
+	local out = {}
+	for field in (line .. "\t"):gmatch("(.-)\t") do
+		out[#out + 1] = field
+	end
+	return out
+end
+
+Share.Fields = fields
+
+-- Reads the line of one player: f are its fields, the name is field number at. The info is safe
+-- to keep: every field is checked and cut to size. nil when the name is no name, or is our own.
+function Share.Read(f, at)
+	at = at or 1
+	local name = playerName(f[at])
+	local key = name and ns.Key(name)
+	if not key or key == ns.myKey then
+		return nil
+	end
+	local info = { name = name, key = key }
+	local guid = f[at + 1]
+	if guid and #guid <= 48 and guid:find("^Player%-[A-Za-z0-9%-]+$") and guid ~= ns.myGUID then
+		info.guid = guid
+	end
+	local class = f[at + 2]
+	if class and #class <= 20 and class:find("^[A-Z]+$") then
+		info.class = class
+		local names = LOCALIZED_CLASS_NAMES_MALE
+		info.classLoc = type(names) == "table" and type(names[class]) == "string" and names[class] or nil
+	end
+	local raceFile = f[at + 3]
+	if raceFile and #raceFile <= 30 and raceFile:find("^[A-Za-z]+$") then
+		info.raceFile = raceFile
+	end
+	info.race = plain(f[at + 4], 30)
+	local level = tonumber(f[at + 5])
+	if level and level >= 1 and level <= 255 then
+		info.level = math.floor(level)
+	end
+	info.guild = plain(f[at + 6], 48)
+	info.guildKnown = info.guild ~= nil
+	info.kills = Share.Count(f[at + 7])
+	info.note = plain(f[at + 8], 120)
+	return info
+end
+
+-- A counter out of somebody else's data: a whole number from 0 to 9999, 0 for anything else.
+function Share.Count(text)
+	local n = tonumber(text)
+	if not n or n ~= n then -- not a number, or the "not a number" number
+		return 0
+	end
+	return math.floor(Kit.Clamp(n, 0, 9999))
+end
+
+-- Reads a code. Returns { from = the sender's name or nil, list = { info } }, or nil and the
+-- key of the text that says what is wrong. Every info is safe to keep: checked and cut to size.
+function Share.Parse(code)
+	local payload, why = Share.Unpack(code)
+	if not payload then
+		return nil, why
+	end
 	local parsed = { list = {} }
 	local known = {}
 	local first = true
@@ -182,38 +221,9 @@ function Share.Parse(code)
 			first = false
 			parsed.from = playerName(f[1])
 		elseif #parsed.list < MAX_ENTRIES then
-			local name = playerName(f[1])
-			local key = name and ns.Key(name)
-			if key and key ~= ns.myKey and not known[key] then
-				known[key] = true
-				local info = { name = name, key = key }
-				local guid = f[2]
-				if guid and #guid <= 48 and guid:find("^Player%-[A-Za-z0-9%-]+$") and guid ~= ns.myGUID then
-					info.guid = guid
-				end
-				local class = f[3]
-				if class and #class <= 20 and class:find("^[A-Z]+$") then
-					info.class = class
-					local names = LOCALIZED_CLASS_NAMES_MALE
-					info.classLoc = type(names) == "table" and type(names[class]) == "string" and names[class] or nil
-				end
-				local raceFile = f[4]
-				if raceFile and #raceFile <= 30 and raceFile:find("^[A-Za-z]+$") then
-					info.raceFile = raceFile
-				end
-				info.race = plain(f[5], 30)
-				local level = tonumber(f[6])
-				if level and level >= 1 and level <= 255 then
-					info.level = math.floor(level)
-				end
-				info.guild = plain(f[7], 48)
-				info.guildKnown = info.guild ~= nil
-				local kills = tonumber(f[8])
-				if not kills or kills ~= kills then -- not a number, or the "not a number" number
-					kills = 0
-				end
-				info.kills = math.floor(Kit.Clamp(kills, 0, 9999))
-				info.note = plain(f[9], 120)
+			local info = Share.Read(f)
+			if info and not known[info.key] then
+				known[info.key] = true
 				parsed.list[#parsed.list + 1] = info
 			end
 		end
@@ -228,7 +238,9 @@ function Share.Merge(parsed, from)
 	local fromKey, now = ns.Key(from), time()
 	for _, info in ipairs(parsed.list) do
 		local entry = (info.guid and ns.byGuid[info.guid]) or ns.db.players[info.key]
-		local theirs = entry and entry.from and ns.Key(entry.from) == fromKey
+		-- theirs to fill in: he came from this friend before, or he is here for the clan only
+		local theirs = entry and ((entry.from and ns.Key(entry.from) == fromKey)
+			or (entry.from == nil and entry.source == "clan" and not ns.IsOwn(entry)))
 		if entry and not theirs then
 			known = known + 1
 		else
@@ -267,15 +279,17 @@ function Share.Friends()
 end
 
 -- Takes a friend's list off ours. A player who is ours as well by now (ns.IsOwn: he killed us,
--- was paid back, has our note, was added by hand) stays. Returns how many were removed.
+-- has our note, was added by hand) stays, and so does an enemy of the clan.
+-- Returns how many were removed.
 function Share.Drop(friendKey)
 	local players = ns.db.players
 	local gone = {}
 	for _, entry in pairs(players) do
 		if entry.from and ns.Key(entry.from) == friendKey then
-			if ns.IsOwn(entry) then
+			local own = ns.IsOwn(entry)
+			if own or ns.Clan.Holds(entry) then
 				entry.from, entry.fromKills, entry.fromNote, entry.fromAt = nil, nil, nil, nil
-				entry.source = (entry.kills > 0 and "kill") or (entry.assists > 0 and "assist") or "manual"
+				entry.source = (not own and "clan") or ns.OwnSource(entry)
 			else
 				gone[#gone + 1] = entry
 			end
@@ -313,27 +327,7 @@ local function status(kind, text)
 	ns.Fire("SHARE_STATUS")
 end
 
--- What the game said to one addon whisper, by Enum.SendAddonMessageResult:
--- "ok", "throttled" (its speed limit, or a lockdown that will pass: try again later),
--- "offline" (no such player online), "blocked" (anything else).
-local function whisper(target, text)
-	if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then
-		return "blocked"
-	end
-	local ok, result = pcall(C_ChatInfo.SendAddonMessage, PREFIX, text, "WHISPER", target)
-	if not ok then
-		return "blocked"
-	end
-	result = R(result)
-	if result == nil or result == true or result == 0 then
-		return "ok"
-	end
-	if result == 3 or result == 8 or result == 11 then
-		return "throttled"
-	end
-	ns.Log("share: send refused, result %s", tostring(result))
-	return result == 12 and "offline" or "blocked"
-end
+local whisper = Net.Whisper
 
 -- The words for a first message that did not leave.
 local function refusal(result, name)
@@ -349,10 +343,7 @@ local function newID()
 	return string.format("%x", math.random(0x10000, 0xfffff))
 end
 
--- The display name behind a sender as the game hands it over.
-local function senderName(sender)
-	return playerName(ns.SEP == "-" and sender or sender:match("^([^%-]+)") or sender)
-end
+local senderName = Net.Sender
 
 local function fail(kind, text)
 	out = nil
@@ -625,19 +616,7 @@ local function onMessage(text, sender)
 	end
 end
 
-ns.Event("CHAT_MSG_ADDON", function(prefix, text, channel, sender)
-	prefix, text, channel, sender = R(prefix), R(text), R(channel), R(sender)
-	if prefix ~= PREFIX or channel ~= "WHISPER" or type(text) ~= "string" or type(sender) ~= "string" then
-		return
-	end
-	onMessage(text, sender)
-end)
-
-ns.On("LOGIN", function()
-	if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-		pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
-	end
-end)
+Net.Listen(onMessage)
 
 -- The code window --------------------------------------------------------------------------------
 
@@ -778,7 +757,7 @@ function Share.BuildView(parent, width, height)
 	cap:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -2)
 	view.name = Kit.Input(view, { placeholder = L.SHARE_NAME_HINT, icon = "users", max = 40, clear = true })
 	view.name:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -18)
-	view.name:SetWidth(width - 26 - 6)
+	view.name:SetWidth(width - 26 - 6 - 26 - 6)
 	view.target = Kit.Button(view, {
 		icon = "crosshair", w = 26, h = 26, iconSize = 14, style = "soft",
 		tip = L.SHARE_TARGET_TIP, tipBody = L.SHARE_TARGET_TIP_BODY, tipAnchor = "ANCHOR_TOP",
@@ -794,6 +773,9 @@ function Share.BuildView(parent, width, height)
 		end,
 	})
 	view.target:SetPoint("TOPRIGHT", view, "TOPRIGHT", 0, -18)
+	-- or from the game's own friends who are in the game right now
+	view.friends = ns.Friends.Button(view, function(name) view.name:SetText(name) end)
+	view.friends:SetPoint("RIGHT", view.target, "LEFT", -6, 0)
 	view.send = Kit.Button(view, {
 		text = L.SHARE_SEND, style = "primary", w = half, h = 26,
 		onClick = function() Share.Send(view.name.GetText()) end,

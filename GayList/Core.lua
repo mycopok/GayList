@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.6" -- the same as in GayList.toc
+ns.VERSION = "1.0.7" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (the build script paints the textures with the same six).
@@ -270,7 +270,9 @@ end
 --           source = "kill"|"assist"|"manual"|"friend", added, kills, assists, revenge,
 --           lastKill, lastKillZone, lastAssist, lastSeen, lastSeenZone, lastRevenge, note,
 --           gang = { at, with = { names of the others in the last gang kill } },
---           from, fromKills, fromNote, fromAt: an enemy of a friend, from the friend's list }
+--           from, fromKills, fromNote, fromAt: an enemy of a friend, from the friend's list,
+--           avenged, avengedBy, avengedAt: paid back by the clan }
+-- source "clan": he is here because somebody of the clan has him (Clan.lua knows who).
 
 local DEFAULTS = {
 	alert = true, -- the banner
@@ -289,8 +291,19 @@ local DEFAULTS = {
 	autoKill = true, -- add whoever lands the killing blow
 	autoAssist = true, -- add the whole gang: everyone who hit you or had you targeted in combat
 	death = true, -- the window after a death: who it was, and a note for them
-	share = true, -- ask when another player offers a list or wants ours
+	share = true, -- ask when another player offers a list, wants ours or calls us into a clan
 	shareNotes = true, -- our notes travel with the list
+	-- how loud each kind of enemy is: "full" (banner and sound), "quiet" (banner), "chat", "none"
+	whoMine = "full",
+	whoClan = "full",
+	whoFriend = "full",
+	soundClan = "same", -- the sound for an enemy of the clan: a name, or the same as for our own
+	soundFriend = "same",
+	clanToast = true, -- the notice with a sound when the clan pays back for us
+	clanChat = true, -- a line in the chat about every payback of the clan
+	clanNew = true, -- a line in the chat when the clan's list grows
+	clanOnline = false, -- a line in the chat when one of the clan comes into the game
+	menus = true, -- our lines in the game's own menu of a player
 	bg = false, -- also record deaths in battlegrounds
 	sort = "recent",
 }
@@ -315,6 +328,7 @@ function ns.InitDB()
 	db.log = type(db.log) == "table" and db.log or {}
 	db.trace = type(db.trace) == "table" and db.trace or {} -- the black box of Trace.lua
 	db.intro = type(db.intro) == "number" and db.intro or nil -- the first-run screen already shown
+	db.clan = type(db.clan) == "table" and db.clan or nil -- the clan of this account (Clan.lua checks it)
 	db.minimap = type(db.minimap) == "table" and db.minimap or {} -- the minimap button (LibDBIcon's format)
 	db.lang = ns.LOCALES[db.lang] and db.lang or nil -- nil: the language of the game client
 	if version < 2 and db.opt.soundName == "fanfare" then
@@ -358,13 +372,43 @@ function ns.Count()
 	return n
 end
 
--- Our own entry, not one that is on the list only because a friend's list has it. A player from
--- a friend's list becomes ours as well once he has earned a place of his own: he killed us or
--- was in on it, we paid him back, we wrote a note about him or added him by hand ourselves.
--- Only our own entries are sent to friends, and they stay when the friend's list is taken off.
+-- Our own entry, not one that is on the list only because a friend's list or the clan has it.
+-- Such a player becomes ours as well once he has earned a place of his own: he killed us or was
+-- in on it, we wrote a note about him or added him by hand ourselves. Killing him does not make
+-- him ours: paying back for the others is what a clan is for.
+-- Only our own entries are sent to friends and to the clan, and they stay when a friend's list
+-- is taken off or the clan is left.
 function ns.IsOwn(entry)
-	return entry.from == nil or entry.source ~= "friend" or entry.kills > 0 or entry.assists > 0 or entry.revenge > 0
-		or (entry.note or "") ~= ""
+	local borrowed = entry.source == "clan" or (entry.source == "friend" and entry.from ~= nil)
+	return not borrowed or entry.kills > 0 or entry.assists > 0 or (entry.note or "") ~= ""
+end
+
+-- How an entry of our own got here, when the word it carries is no longer true (he came from a
+-- friend or the clan and has earned his own place since).
+function ns.OwnSource(entry)
+	return (entry.kills > 0 and "kill") or (entry.assists > 0 and "assist") or "manual"
+end
+
+-- Whose enemy he is, for the choice of how loud to be about him: "mine", "clan" or "friend".
+function ns.Whose(entry)
+	if ns.IsOwn(entry) then
+		return "mine"
+	elseif ns.Clan and ns.Clan.Holds(entry) then
+		return "clan"
+	elseif entry.from then
+		return "friend"
+	end
+	return "mine"
+end
+
+local LEVELS = { mine = "whoMine", clan = "whoClan", friend = "whoFriend" }
+local LEVEL_OK = { full = true, quiet = true, chat = true, none = true }
+
+-- How loud to be about him: "full", "quiet", "chat" or "none", and whose enemy he is.
+function ns.Loudness(entry)
+	local whose = ns.Whose(entry)
+	local level = ns.opt[LEVELS[whose]]
+	return LEVEL_OK[level] and level or "full", whose
 end
 
 -- The entry of a player read from the game (info = { name, key, guid, ... }).
@@ -444,6 +488,7 @@ function ns.Remove(entry)
 	if entry.guid and ns.byGuid[entry.guid] == entry then
 		ns.byGuid[entry.guid] = nil
 	end
+	ns.Fire("REMOVED", entry)
 	ns.Fire("LIST_CHANGED")
 end
 
@@ -468,7 +513,7 @@ function ns.AddManual(name)
 	end
 	local entry, isNew = ns.Add(name, "manual", info)
 	if not isNew and not ns.IsOwn(entry) then
-		entry.source, isNew = "manual", true -- he was here from a friend's list only: now he is ours as well
+		entry.source, isNew = "manual", true -- he was here for a friend or the clan only: now he is ours as well
 	end
 	if info and ns.MarkSeen then
 		ns.MarkSeen(entry.key) -- the target is standing right here: no alert for the player just added
@@ -825,6 +870,8 @@ SlashCmdList["GAYLIST"] = ns.Guard("slash", function(message)
 		ns.EnableNameplates()
 	elseif command == "share" or command == "friends" or command == "друзья" then
 		ns.Open("share")
+	elseif command == "clan" or command == "клан" then
+		ns.Open("clan")
 	elseif command == "intro" or command == "help" or command == "помощь" then
 		ns.Intro()
 	elseif command == "debug" then

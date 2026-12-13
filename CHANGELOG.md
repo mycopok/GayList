@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.7
+
+2026-12-13
+
+Clans: one shared list for you and your friends.
+
+- New tab "Clan". Make a clan inside the addon (it has nothing to do with the guilds of the game) and call players into it. Everyone who is called gets a question and decides.
+- The enemies of every member show up on the list of all the others, with whose enemy it is and that member's note. New entries and changes travel by themselves while members are in the game together.
+- When a member kills an enemy of yours, a notice with a sound tells you who paid back for you. The news of the clan are kept in its tab.
+- The list has filters: everybody, your own, the clan's, your friends'; one member or one friend; near right now, paid back or not, with a note, never met.
+- New settings: how loud the alert is for your own enemies, for the clan's and for your friends' (banner and sound, banner without sound, a chat line, nothing), a sound of its own for each kind, and switches for the news of the clan.
+- The friends of the game can be picked for a name box with one click. The game's right-click menu of a player has Gay List lines: send my list, ask for a list, call into the clan, add to the enemies.
+- Killing a player from a friend's list no longer turns him into your own entry.
+
 ## 1.0.6
 
 2026-12-13

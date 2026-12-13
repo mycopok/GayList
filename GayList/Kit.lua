@@ -617,7 +617,76 @@ local function menuRow(m, i)
 	return row
 end
 
+-- Fills the drop-down and shows it under its owner.
+-- items = { { key, label, color } or { header = text } }, current: the key with the check mark,
+-- pick(key): what a click on a line does.
+local function openMenu(owner, items, current, width, pick)
+	local m = menuFrame()
+	local y, used, heads = -MENU_PAD, 0, 0
+	for _, item in ipairs(items) do
+		if item.header then
+			heads = heads + 1
+			local head = m.heads[heads]
+			if not head then
+				head = Kit.Caption(m, "")
+				m.heads[heads] = head
+			end
+			head:ClearAllPoints()
+			head:SetPoint("TOPLEFT", m, "TOPLEFT", 9, y - (used > 0 and 10 or 6))
+			head:SetText(item.header)
+			head:Show()
+			y = y - (used > 0 and 24 or 20)
+		else
+			used = used + 1
+			local row = menuRow(m, used)
+			row.key = item[1]
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", m, "TOPLEFT", MENU_PAD, y)
+			row:SetPoint("TOPRIGHT", m, "TOPRIGHT", -MENU_PAD, y)
+			row.label:SetText(item[2])
+			local on = current ~= nil and item[1] == current
+			row.check:SetShown(on)
+			local c = on and C.gold or item[3] or C.text
+			row.label:SetTextColor(c[1], c[2], c[3])
+			row:SetScript("OnClick", function()
+				Kit.Click()
+				pick(item[1])
+			end)
+			row:Show()
+			y = y - MENU_ROW
+		end
+	end
+	for i = used + 1, #m.rows do
+		m.rows[i]:Hide()
+	end
+	for i = heads + 1, #m.heads do
+		m.heads[i]:Hide()
+	end
+	m.count = used
+	m:SetSize(width, -y + MENU_PAD)
+	m:ClearAllPoints()
+	m:SetPoint("TOPRIGHT", owner, "BOTTOMRIGHT", 0, -2)
+	m.owner = owner
+	m:Show()
+	return m
+end
+
+-- A list to pick one line from, under any button: the friends in the game, for one.
+-- Closes when a line is picked. A second call for the same owner closes it instead.
+function Kit.Popup(owner, items, pick, width)
+	local m = menuFrame()
+	if m.owner == owner and m:IsShown() then
+		m:Hide()
+		return
+	end
+	openMenu(owner, items, nil, width or 200, function(key)
+		m:Hide()
+		pick(key)
+	end)
+end
+
 -- o = { items = { { key, label } or { header = text } }, get, set, width, menuWidth, stay }
+-- items may be a function that returns them: the list is then made anew every time it is shown.
 -- stay: the list stays open after a choice (to try the sounds one after another)
 function Kit.Select(parent, o)
 	local s = CreateFrame("Button", nil, parent)
@@ -638,9 +707,13 @@ function Kit.Select(parent, o)
 		s.bg:SetVertexColor(lerp(0, 1, h), lerp(0, 1, h), lerp(0, 1, h), lerp(0.35, 0.08, h))
 	end
 
+	local function items()
+		return type(o.items) == "function" and o.items() or o.items
+	end
+
 	function s:Refresh()
 		local key = o.get()
-		for _, item in ipairs(o.items) do
+		for _, item in ipairs(items()) do
 			if item[1] == key then
 				s.label:SetText(item[2])
 				return
@@ -649,66 +722,16 @@ function Kit.Select(parent, o)
 		s.label:SetText("")
 	end
 
-	local function fill()
-		local m = s.menu
-		local key = o.get()
-		local y, used, heads = -MENU_PAD, 0, 0
-		for _, item in ipairs(o.items) do
-			if item.header then
-				heads = heads + 1
-				local head = m.heads[heads]
-				if not head then
-					head = Kit.Caption(m, "")
-					m.heads[heads] = head
-				end
-				head:ClearAllPoints()
-				head:SetPoint("TOPLEFT", m, "TOPLEFT", 9, y - (used > 0 and 10 or 6))
-				head:SetText(item.header)
-				head:Show()
-				y = y - (used > 0 and 24 or 20)
-			else
-				used = used + 1
-				local row = menuRow(m, used)
-				row.key = item[1]
-				row:ClearAllPoints()
-				row:SetPoint("TOPLEFT", m, "TOPLEFT", MENU_PAD, y)
-				row:SetPoint("TOPRIGHT", m, "TOPRIGHT", -MENU_PAD, y)
-				row.label:SetText(item[2])
-				local on = item[1] == key
-				row.check:SetShown(on)
-				local c = on and C.gold or C.text
-				row.label:SetTextColor(c[1], c[2], c[3])
-				row:SetScript("OnClick", function()
-					Kit.Click()
-					o.set(item[1])
-					s:Refresh()
-					if o.stay then
-						fill()
-					else
-						m:Hide()
-					end
-				end)
-				row:Show()
-				y = y - MENU_ROW
-			end
-		end
-		for i = used + 1, #m.rows do
-			m.rows[i]:Hide()
-		end
-		for i = heads + 1, #m.heads do
-			m.heads[i]:Hide()
-		end
-		m.count = used
-		m:SetSize(o.menuWidth or math.max(s:GetWidth(), 180), -y + MENU_PAD)
-	end
-
 	function s:Open()
-		local m = s.menu
-		fill()
-		m:ClearAllPoints()
-		m:SetPoint("TOPRIGHT", s, "BOTTOMRIGHT", 0, -2)
-		m.owner = s
-		m:Show()
+		openMenu(s, items(), o.get(), o.menuWidth or math.max(s:GetWidth(), 180), function(key)
+			o.set(key)
+			s:Refresh()
+			if o.stay then
+				s:Open()
+			else
+				s.menu:Hide()
+			end
+		end)
 	end
 
 	function s:Close()
@@ -855,6 +878,21 @@ function Kit.Segments(parent, items, get, set)
 		for _, b in ipairs(bar.buttons) do
 			b.paint(b.h)
 		end
+	end
+	-- New words on the same buttons (a number next to each, for one): labels[key] = text.
+	function bar:SetLabels(labels)
+		local at = 0
+		for _, b in ipairs(bar.buttons) do
+			if labels[b.key] then
+				b.label:SetText(labels[b.key])
+			end
+			local w = math.floor(b.label:GetStringWidth() + 16 + 0.5)
+			b:SetWidth(w)
+			b:ClearAllPoints()
+			b:SetPoint("LEFT", bar, "LEFT", at, 0)
+			at = at + w + 2
+		end
+		bar:SetWidth(math.max(1, at - 2))
 	end
 	bar:Refresh()
 	return bar

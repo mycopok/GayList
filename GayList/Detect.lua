@@ -153,16 +153,23 @@ local function sight(info, via)
 	if not previous or now - previous > ns.opt.cooldown then
 		ns.Log("sighting %s (%s) by %s", info.name, partial and "first name" or "listed", via)
 		Trace.Sighted(via)
-		if ns.opt.chat then
+		-- how loud depends on whose enemy he is: ours, the clan's or a friend's
+		local level, whose = ns.Loudness(entry)
+		if ns.opt.chat and level ~= "none" then
 			local line = string.format(L.CHAT_SPOTTED, "|cff" .. ns.ClassHex(info.class or entry.class) .. info.name .. "|r")
+			local holders = ns.Clan.Holders(entry)
 			if entry.kills > 0 then
 				line = line .. " " .. string.format(L.CHAT_SPOTTED_KILLS, ns.Times(entry.kills))
+			elseif holders and entry.assists == 0 then
+				line = line .. " " .. string.format(L.CHAT_SPOTTED_CLAN, ns.Clan.Names(holders))
 			elseif entry.from and entry.assists == 0 then
 				line = line .. " " .. string.format(L.CHAT_SPOTTED_FRIEND, entry.from)
 			end
 			ns.Print(line)
 		end
-		ns.Alert.Fire(entry, info)
+		if level == "full" or level == "quiet" then
+			ns.Alert.Fire(entry, info, level == "quiet", whose)
+		end
 		ns.Fire("LIST_CHANGED")
 	end
 	return entry
@@ -643,6 +650,7 @@ ns.Event("PARTY_KILL", function(attackerGUID, targetGUID)
 		pcall(UIErrorsFrame.AddMessage, UIErrorsFrame, string.format(L.TOAST_REVENGE, entry.name), 0.17, 0.85, 0.39)
 	end
 	ns.Log("revenge on %s", entry.name)
+	ns.Fire("REVENGE", entry)
 	ns.Fire("LIST_CHANGED")
 end)
 
@@ -669,6 +677,10 @@ function ns.Debug()
 	end
 	if ns.fontError then
 		ns.Print("fonts: one file for every alphabet (" .. ns.fontError .. ")")
+	end
+	local clanLine = ns.Clan.Line()
+	if clanLine then
+		ns.Print(clanLine)
 	end
 	if ns.missingEvents then
 		ns.Print("events the client does not know: " .. table.concat(ns.missingEvents, ", "))

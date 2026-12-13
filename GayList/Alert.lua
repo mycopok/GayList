@@ -388,16 +388,35 @@ local function describe(item)
 			stats[#stats + 1] = { stat.art, string.format(L[stat.alert], counted(stat.color, n)) }
 		end
 	end
-	if #stats == 0 and entry.from then
-		-- he never touched us: he is here because of a friend
-		if (entry.fromKills or 0) > 0 then
-			stats[1] = { "horn", string.format(L.ALERT_FRIEND_KILLS, entry.from, counted(Kit.C.danger, entry.fromKills)) }
+	local holders = ns.Clan.Holders(entry)
+	if ns.IsOwn(entry) then
+		-- our own: the counters say it all
+	elseif holders then
+		-- he never touched us: he is here because of the clan, and that comes first
+		local kills = 0
+		for _, holder in ipairs(holders) do
+			kills = kills + holder.kills
+		end
+		if kills > 0 then
+			table.insert(stats, 1, { "horn", string.format(#holders == 1 and L.ALERT_CLAN_KILLS_ONE or L.ALERT_CLAN_KILLS,
+				ns.Clan.Names(holders), counted(Kit.C.danger, kills)) })
 		else
-			stats[1] = { "horn", string.format(L.ALERT_FRIEND, entry.from) }
+			table.insert(stats, 1, { "horn", string.format(L.ALERT_CLAN, ns.Clan.Names(holders)) })
+		end
+	elseif entry.from then
+		-- or because of a friend
+		if (entry.fromKills or 0) > 0 then
+			table.insert(stats, 1, { "horn", string.format(L.ALERT_FRIEND_KILLS, entry.from, counted(Kit.C.danger, entry.fromKills)) })
+		else
+			table.insert(stats, 1, { "horn", string.format(L.ALERT_FRIEND, entry.from) })
 		end
 	end
 	if entry.note and entry.note ~= "" then
 		return who, stats, entry.note, true
+	end
+	local theirs, whose = ns.Clan.Note(entry)
+	if theirs then
+		return who, stats, string.format(L.ROW_FRIEND_NOTE, whose, theirs), false
 	elseif entry.from and entry.fromNote and entry.fromNote ~= "" then
 		return who, stats, string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote), false
 	end
@@ -566,12 +585,21 @@ local function start(f)
 	f:Show()
 end
 
+local OWN_SOUND = { clan = "soundClan", friend = "soundFriend" }
+
+-- The sound for an enemy of the clan or of a friend, when it has one of its own.
+function Alert.SoundFor(whose)
+	local name = OWN_SOUND[whose] and ns.opt[OWN_SOUND[whose]]
+	return SOUND_LENGTH[name] and name or ns.opt.soundName
+end
+
 -- entry: the list entry. info: what the scan read about the player in view (may be nil).
-function Alert.Fire(entry, info)
+-- quiet: no sound this time. whose: "mine", "clan" or "friend", for the choice of the sound.
+function Alert.Fire(entry, info, quiet, whose)
 	local opt = ns.opt
 	local now = GetTime()
-	if opt.sound and now >= soundFree then -- never two at once: the next waits for this one to end
-		Alert.PlaySound(opt.soundName)
+	if opt.sound and not quiet and now >= soundFree then -- never two at once: the next waits for this one to end
+		Alert.PlaySound(Alert.SoundFor(whose))
 	end
 	if not opt.alert or state.preview then
 		return

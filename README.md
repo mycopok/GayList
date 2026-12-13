@@ -32,6 +32,7 @@
 - **Score**: their kills, gang kills and your revenge, counted for every player
 - **Notes**: your own note next to every name
 - **Sharing**: trade lists with friends in the game or with a text code
+- **Clans**: one shared list for your group, and a notice when a clanmate pays back for you
 - **Languages**: English and Russian
 
 ## 📦 Install
@@ -101,6 +102,14 @@ A short introduction on the first login shows the rest.
   <img src=".github/images/sharing.png" alt="Sharing: send your list in the game, or as a text code for any chat">
 </p>
 
+### 🛡️ Clans
+
+- Make a clan inside the addon and call your friends into it. It has nothing to do with the guilds of the game.
+- The enemies of every member show up on everyone's list, with whose enemy it is. New entries travel by themselves while you are in the game together.
+- A clanmate kills an enemy of yours: you get a notice with a sound.
+- Filter the list by your own enemies, the clan's or your friends', and set how loud the alert is for each kind.
+- Pick players from the friends list of the game, or right-click a player and use the Gay List lines of the menu.
+
 ### ⚙️ Settings
 
 - Ten alert sounds, from the game's own warning to meme clips.
@@ -123,6 +132,7 @@ A short introduction on the first login shows the rest.
 | `/gay test` | Show the alert |
 | `/gay move` | Drag the banner to another place |
 | `/gay share` | Trade lists with friends |
+| `/gay clan` | Open the clan |
 | `/gay help` | Show the short introduction again |
 
 ## 💡 Good to know
@@ -130,7 +140,8 @@ A short introduction on the first login shows the rest.
 - The addon notices players by their nameplates, so it turns enemy nameplates on at login and asks the game to show them from as far away as it allows. Both can be switched off in the settings.
 - Deaths in battlegrounds and arenas are not counted unless you switch that on in the settings.
 - The alert is local. The addon never says, whispers or emotes anything to the players on your list.
-- Your list stays on your computer. Nothing leaves it except the lists you choose to share with friends.
+- Your list stays on your computer. Nothing leaves it except the lists you choose to share with friends, and your own entries while you are in a clan.
+- Clans and sharing in the game work through hidden addon messages between players who are online at the same time. There is no server behind them.
 
 ## 🎮 Supported game versions
 

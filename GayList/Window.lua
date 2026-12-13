@@ -1,5 +1,6 @@
--- Gay List: the window. The list of players with search, a card for the selected player, the
--- friends tab (Share.lua builds it) and the settings, all drawn with the widgets of Kit.lua.
+-- Gay List: the window. The list of players with search and filters, a card for the selected
+-- player, the friends tab (Share.lua builds it), the clan tab (ClanView.lua) and the settings,
+-- all drawn with the widgets of Kit.lua.
 
 local ADDON, ns = ...
 local L, Kit = ns.L, ns.Kit
@@ -12,18 +13,23 @@ local CONTENT_TOP = HEADER + TABS + 12
 local CONTENT_H = H - CONTENT_TOP - FOOTER
 local ROW_H, ROW_GAP = 50, 2
 local ROW_STEP = ROW_H + ROW_GAP
-local LIST_TOP = 62 -- the search line and the sort row above the list
+local LIST_TOP = 90 -- the search line, the filters and the sort row above the list
 local LIST_H = CONTENT_H - LIST_TOP
 local CARD_W = 300
 local CARD_LINES = -156 -- where the lines of the card start, under the three counters
 local CARD_FOOT = 146 -- the card below its lines: note label, note, delete button
 
 local win, card
-local listView, shareView, settingsView
+local listView, shareView, clanView, settingsView
 local items, rows = {}, {}
 local selected -- the entry shown in the card
 local query = ""
 local refreshList
+-- What the list shows: whose enemies ("all", "mine", "clan", "friend"), which of those (a member
+-- of the clan, a friend, or how our own got here; "" for all of them) and in what state.
+-- Until the interface reloads: a list that opens with half of it missing would only confuse.
+local filter = { whose = "all", who = "", state = "any" }
+local counts = { all = 0, mine = 0, clan = 0, friend = 0 }
 
 -- Sorting and filtering -------------------------------------------------------------------------
 
@@ -60,27 +66,110 @@ local function matches(entry, needle)
 			return true
 		end
 	end
+	for _, holder in ipairs(ns.Clan.Holders(entry) or {}) do
+		if ns.Lower(holder.name):find(needle, 1, true) or (holder.note and ns.Lower(holder.note):find(needle, 1, true)) then
+			return true
+		end
+	end
 	return false
+end
+
+local GROUPS = {
+	all = function() return true end,
+	mine = function(entry) return ns.IsOwn(entry) end,
+	clan = function(entry) return ns.Clan.Holds(entry) end,
+	friend = function(entry) return entry.from ~= nil end,
+}
+
+-- The second choice, inside a group: how our own got here, which member, which friend.
+local function isOf(entry, whose, who)
+	if who == "" then
+		return true
+	elseif whose == "mine" then
+		if who == "kill" then
+			return entry.kills > 0
+		elseif who == "gang" then
+			return entry.kills == 0 and entry.assists > 0
+		end
+		return entry.kills == 0 and entry.assists == 0
+	elseif whose == "clan" then
+		for _, holder in ipairs(ns.Clan.Holders(entry) or {}) do
+			if holder.key == who then
+				return true
+			end
+		end
+		return false
+	elseif whose == "friend" then
+		return entry.from ~= nil and ns.Key(entry.from) == who
+	end
+	return true
+end
+
+local STATES = {
+	any = function() return true end,
+	near = function(entry) return ns.IsNear(entry) end,
+	unpaid = function(entry) return entry.revenge == 0 and (entry.avenged or 0) == 0 end,
+	paid = function(entry) return entry.revenge > 0 or (entry.avenged or 0) > 0 end,
+	noted = function(entry) return (entry.note or "") ~= "" or (entry.fromNote or "") ~= "" or ns.Clan.Note(entry) ~= nil end,
+	unseen = function(entry) return entry.lastSeen == nil end,
+}
+
+local function filtered()
+	return filter.whose ~= "all" or filter.state ~= "any"
 end
 
 local function collect()
 	local needle = ns.Key(query)
+	local group, state = GROUPS[filter.whose] or GROUPS.all, STATES[filter.state] or STATES.any
 	items = {}
+	counts.all, counts.mine, counts.clan, counts.friend = 0, 0, 0, 0
 	for _, entry in pairs(ns.db.players) do
-		if matches(entry, needle) then
+		counts.all = counts.all + 1
+		for _, name in ipairs({ "mine", "clan", "friend" }) do
+			if GROUPS[name](entry) then
+				counts[name] = counts[name] + 1
+			end
+		end
+		if group(entry) and isOf(entry, filter.whose, filter.who) and state(entry) and matches(entry, needle) then
 			items[#items + 1] = entry
 		end
 	end
 	table.sort(items, SORTS[ns.opt.sort] or SORTS.recent)
 end
 
+-- The lines of the second choice for the group that is shown.
+local function whoItems()
+	local list
+	if filter.whose == "mine" then
+		list = { { "", L.WHO_MINE }, { "kill", L.WHO_KILL }, { "gang", L.WHO_GANG }, { "manual", L.WHO_MANUAL } }
+	elseif filter.whose == "clan" then
+		list = { { "", L.WHO_CLAN } }
+		for _, member in ipairs(ns.Clan.Members()) do
+			if not member.mine and member.count > 0 and #list < 19 then
+				list[#list + 1] = { member.key, member.name .. " (" .. member.count .. ")" }
+			end
+		end
+	else
+		list = { { "", L.WHO_FRIEND } }
+		for _, friend in ipairs(ns.Share.Friends()) do
+			if #list < 19 then
+				list[#list + 1] = { friend.key, friend.name .. " (" .. friend.count .. ")" }
+			end
+		end
+	end
+	return list
+end
+
 -- One row of the list ---------------------------------------------------------------------------
 
-local function sourceText(entry)
+-- How he got here, in a few words. short: without the names of the clan (the card lists them).
+local function sourceText(entry, short)
 	if entry.source == "kill" then
 		return L.SRC_KILL
 	elseif entry.source == "assist" then
 		return L.SRC_ASSIST
+	elseif entry.source == "clan" and ns.Clan.Holds(entry) then
+		return short and L.SRC_CLAN_SHORT or string.format(L.SRC_CLAN, ns.Clan.Names(ns.Clan.Holders(entry)))
 	elseif entry.source == "friend" and entry.from then
 		return string.format(L.SRC_FRIEND, entry.from)
 	end
@@ -93,12 +182,23 @@ local function bindRow(row, entry)
 	row.bar:SetVertexColor(r, g, b, entry.class and 1 or 0.25)
 	row.name:SetText(entry.name)
 	row.name:SetTextColor(r, g, b)
+	-- small tags after the name: whose enemy he is when not only ours, and that he is near
+	local x = math.min(row.name:GetStringWidth(), 200) + 12
+	local tag = (ns.Clan.Holds(entry) and L.ROW_TAG_CLAN) or (entry.from and L.ROW_TAG_FRIEND) or nil
+	row.tag:SetShown(tag ~= nil)
+	row.tagBg:SetShown(tag ~= nil)
+	if tag then
+		row.tag:SetText(tag)
+		row.tag:ClearAllPoints()
+		row.tag:SetPoint("LEFT", row.name, "LEFT", x, 0)
+		x = x + row.tag:GetStringWidth() + 16
+	end
 	local near = ns.IsNear(entry)
 	row.near:SetShown(near)
 	row.nearBg:SetShown(near)
 	if near then
 		row.near:ClearAllPoints()
-		row.near:SetPoint("LEFT", row.name, "LEFT", math.min(row.name:GetStringWidth(), 200) + 12, 0)
+		row.near:SetPoint("LEFT", row.name, "LEFT", x, 0)
 	end
 
 	local meta = ns.Describe(entry, true)
@@ -107,11 +207,15 @@ local function bindRow(row, entry)
 	end
 	row.meta:SetText(meta)
 
-	-- the third line: our note, else the friend's, else how he got here
+	-- the third line: our note, else the clan's or the friend's, else how he got here
 	local color = C.mute
+	local theirs, writer = ns.Clan.Note(entry)
 	if entry.note and entry.note ~= "" then
 		row.extra:SetText(entry.note)
 		color = C.gold
+	elseif theirs then
+		row.extra:SetText(string.format(L.ROW_FRIEND_NOTE, writer, theirs))
+		color = C.sub
 	elseif entry.fromNote and entry.from then
 		row.extra:SetText(string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote))
 		color = C.sub
@@ -164,6 +268,10 @@ local function makeRow(parent)
 	row.near:SetText(L.ROW_NEAR)
 	row.nearBg:SetPoint("TOPLEFT", row.near, "TOPLEFT", -5, 3)
 	row.nearBg:SetPoint("BOTTOMRIGHT", row.near, "BOTTOMRIGHT", 5, -3)
+	row.tagBg = Kit.Solid(row, "ARTWORK", C.accent[1], C.accent[2], C.accent[3], 0.16)
+	row.tag = Kit.Label(row, 9, C.accent)
+	row.tagBg:SetPoint("TOPLEFT", row.tag, "TOPLEFT", -5, 3)
+	row.tagBg:SetPoint("BOTTOMRIGHT", row.tag, "BOTTOMRIGHT", 5, -3)
 
 	row.meta = Kit.Label(row, 11, C.sub)
 	row.meta:SetPoint("TOPLEFT", row, "TOPLEFT", 12, -22)
@@ -285,17 +393,46 @@ local function buildList(parent)
 	addButton:SetOn(false)
 	view.add, view.target, view.rows = addButton, targetButton, rows
 
+	-- whose enemies: everybody's, our own, the clan's, the friends'; the number of each beside it
+	view.whose = Kit.Segments(view, {
+		{ "all", L.WHOSE_ALL }, { "mine", L.WHOSE_MINE }, { "clan", L.WHOSE_CLAN }, { "friend", L.WHOSE_FRIEND },
+	}, function() return filter.whose end, function(key)
+		filter.whose, filter.who = key, ""
+		refreshList(true)
+	end)
+	view.whose:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -36)
+	-- and which of them: a member of the clan, a friend, how our own got here
+	view.who = Kit.Select(view, {
+		items = whoItems, width = 150,
+		get = function() return filter.who end,
+		set = function(key)
+			filter.who = key
+			refreshList(true)
+		end,
+	})
+	view.who:SetPoint("TOPRIGHT", view, "TOPRIGHT", 0, -34)
+
 	view.sort = Kit.Segments(view, {
 		{ "recent", L.SORT_RECENT }, { "kills", L.SORT_KILLS }, { "name", L.SORT_NAME },
 	}, function() return ns.opt.sort end, function(key)
 		ns.opt.sort = key
 		refreshList(true)
 	end)
-	view.sort:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -34)
-
-	view.count = Kit.Label(view, 11, C.mute)
-	view.count:SetPoint("TOPRIGHT", view, "TOPRIGHT", -2, -39)
-	view.count:SetJustifyH("RIGHT")
+	view.sort:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -64)
+	-- in what state: near right now, not paid back yet, with a note
+	view.state = Kit.Select(view, {
+		items = {
+			{ "any", L.FILTER_ANY }, { "near", L.FILTER_NEAR }, { "unpaid", L.FILTER_UNPAID }, { "paid", L.FILTER_PAID },
+			{ "noted", L.FILTER_NOTED }, { "unseen", L.FILTER_UNSEEN },
+		},
+		width = 150,
+		get = function() return filter.state end,
+		set = function(key)
+			filter.state = key
+			refreshList(true)
+		end,
+	})
+	view.state:SetPoint("TOPRIGHT", view, "TOPRIGHT", 0, -62)
 
 	local scroll = Kit.Scroll(view)
 	view.scroll = scroll
@@ -334,10 +471,29 @@ function refreshList(toTop)
 	if not (win and listView) then
 		return
 	end
+	if filter.who ~= "" then
+		-- the member or the friend the list was narrowed to may be gone by now
+		local there = false
+		for _, item in ipairs(whoItems()) do
+			there = there or item[1] == filter.who
+		end
+		if not there then
+			filter.who = ""
+		end
+	end
 	collect()
-	local total = ns.Count()
-	win.count:SetText(total)
-	listView.count:SetText(query ~= "" and string.format(L.COUNT_FOUND, #items, total) or "")
+	local total = counts.all
+	-- the header: how many are on the list, and how many of them the search and the filters leave
+	win.count:SetText((query ~= "" or filtered()) and string.format(L.COUNT_FOUND, #items, total) or total)
+	listView.whose:SetLabels({
+		all = L.WHOSE_ALL .. " " .. counts.all, mine = L.WHOSE_MINE .. " " .. counts.mine,
+		clan = L.WHOSE_CLAN .. " " .. counts.clan, friend = L.WHOSE_FRIEND .. " " .. counts.friend,
+	})
+	listView.whose:Refresh()
+	listView.who:SetShown(filter.whose ~= "all")
+	listView.who:SetWidth(Kit.Clamp(INNER - listView.whose:GetWidth() - 10, 110, 170))
+	listView.who:Refresh()
+	listView.state:Refresh()
 	local scroll = listView.scroll
 	scroll:SetHeights(LIST_H, #items * ROW_STEP - (#items > 0 and ROW_GAP or 0))
 	if toTop then
@@ -352,6 +508,9 @@ function refreshList(toTop)
 			-- a name is typed and nobody matches: say what the Add button will do
 			empty.title:SetText(L.NOMATCH_TITLE)
 			empty.body:SetText(string.format(L.NOMATCH_BODY, name))
+		elseif filtered() and total > 0 then
+			empty.title:SetText(L.FILTER_EMPTY_TITLE)
+			empty.body:SetText(L.FILTER_EMPTY_BODY)
 		else
 			empty.title:SetText(L.EMPTY_TITLE)
 			empty.body:SetText(L.EMPTY_BODY)
@@ -446,7 +605,7 @@ local function fillCard()
 	card.assists.set(entry.assists)
 	card.revenge.set(entry.revenge)
 
-	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry)))
+	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry, true)))
 	card.killed.set(entry.lastKill and (string.format(L.CARD_KILLED, ns.Ago(entry.lastKill))
 		.. (entry.lastKillZone and (", " .. entry.lastKillZone) or "")) or nil)
 	card.gang.set(gangText(entry))
@@ -461,6 +620,25 @@ local function fillCard()
 	card.friend.set(entry.from and (entry.fromKills or 0) > 0
 		and string.format(L.CARD_FRIEND_KILLS, entry.from, ns.Times(entry.fromKills)) or nil)
 	card.friendNote.set(entry.from and entry.fromNote and string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote) or nil)
+	-- the clan: who has him and how often he killed each, a note of theirs, the paybacks
+	local holders = ns.Clan.Holders(entry)
+	local clanText
+	if holders then
+		local parts = {}
+		for i = 1, math.min(#holders, 4) do
+			local holder = holders[i]
+			parts[i] = holder.kills > 0 and string.format(L.CARD_CLAN_KILLS, holder.name, ns.Times(holder.kills)) or holder.name
+		end
+		clanText = string.format(L.CARD_CLAN, table.concat(parts, ", "))
+		if #holders > 4 then
+			clanText = clanText .. " " .. string.format(L.CARD_GANG_MORE, #holders - 4)
+		end
+	end
+	card.clan.set(clanText)
+	local theirs, writer = ns.Clan.Note(entry)
+	card.clanNote.set(theirs and string.format(L.ROW_FRIEND_NOTE, writer, theirs) or nil)
+	card.avenged.set((entry.avenged or 0) > 0 and string.format(L.CARD_AVENGED, ns.Times(entry.avenged), entry.avengedBy or "?",
+		ns.Ago(entry.avengedAt) or "") or nil)
 
 	-- lines that exist stack without gaps, and the card is as tall as what it holds
 	local y = CARD_LINES
@@ -514,7 +692,11 @@ local function buildCard()
 	card.paid = cardLine(card, "sword")
 	card.friend = cardLine(card, "flag")
 	card.friendNote = cardLine(card, "chat")
-	card.lines = { card.added, card.killed, card.gang, card.seen, card.paid, card.friend, card.friendNote }
+	card.clan = cardLine(card, "shield")
+	card.clanNote = cardLine(card, "chat")
+	card.avenged = cardLine(card, "sword")
+	card.lines = { card.added, card.killed, card.gang, card.seen, card.paid, card.friend, card.friendNote, card.clan, card.clanNote,
+		card.avenged }
 
 	-- the note and the delete button hang from the bottom edge: CARD_FOOT is their height
 	local noteArt = Kit.Art(card, "note", 18)
@@ -719,6 +901,42 @@ local function buildSettings(parent)
 	view.test, view.move = test, move
 	y = y - 44
 
+	-- how loud for whom: our own enemies, the clan's, the friends'
+	section(L.SEC_WHO)
+	local function loudness(key, title, desc)
+		row(key, title, desc, Kit.Select(content, {
+			items = { { "full", L.LEVEL_FULL }, { "quiet", L.LEVEL_QUIET }, { "chat", L.LEVEL_CHAT }, { "none", L.LEVEL_NONE } },
+			width = 190,
+			get = function() return opt[key] end,
+			set = function(value) opt[key] = value end,
+		}))
+	end
+	local function ownSound(key, title, desc)
+		local items = { { "same", L.SOUND_SAME } }
+		for _, item in ipairs(ns.Alert.SoundItems()) do
+			items[#items + 1] = item
+		end
+		row(key, title, desc, Kit.Select(content, {
+			items = items, width = 190, stay = true,
+			get = function() return opt[key] end,
+			set = function(value)
+				opt[key] = value
+				ns.Alert.PlaySound(value == "same" and opt.soundName or value)
+			end,
+		}))
+	end
+	loudness("whoMine", L.OPT_WHO_MINE, L.OPT_WHO_MINE_D)
+	loudness("whoClan", L.OPT_WHO_CLAN, L.OPT_WHO_CLAN_D)
+	ownSound("soundClan", L.OPT_SOUND_CLAN, L.OPT_SOUND_CLAN_D)
+	loudness("whoFriend", L.OPT_WHO_FRIEND, L.OPT_WHO_FRIEND_D)
+	ownSound("soundFriend", L.OPT_SOUND_FRIEND, L.OPT_SOUND_FRIEND_D)
+
+	section(L.SEC_CLAN)
+	toggle("clanToast", L.OPT_CLAN_TOAST, L.OPT_CLAN_TOAST_D)
+	toggle("clanChat", L.OPT_CLAN_CHAT, L.OPT_CLAN_CHAT_D)
+	toggle("clanNew", L.OPT_CLAN_NEW, L.OPT_CLAN_NEW_D)
+	toggle("clanOnline", L.OPT_CLAN_ONLINE, L.OPT_CLAN_ONLINE_D)
+
 	-- the addon's eyes: both switches change settings of the game, so each has its own function
 	section(L.SEC_EYES)
 	row("plates", L.OPT_PLATES, L.OPT_PLATES_D, Kit.Toggle(content, function() return opt.plates end, ns.SetKeepPlates))
@@ -733,10 +951,11 @@ local function buildSettings(parent)
 	section(L.SEC_UI)
 	row("lang", L.OPT_LANG, L.OPT_LANG_D, ns.LanguageSwitch(content))
 	toggle("share", L.OPT_SHARE, L.OPT_SHARE_D)
+	toggle("menus", L.OPT_MENUS, L.OPT_MENUS_D)
 	row("minimap", L.OPT_MINIMAP, L.OPT_MINIMAP_D, Kit.Toggle(content, ns.MinimapShown, ns.SetMinimapShown))
 
 	scroll:SetHeights(CONTENT_H, -y + 8)
-	scroll.onScroll = function() controls.soundName:Close() end -- the menu would hang in the air
+	scroll.onScroll = function() Kit.Menu():Hide() end -- a list left open would hang in the air
 
 	function view.Refresh()
 		for _, control in pairs(controls) do
@@ -764,16 +983,20 @@ end
 local function showTab(key)
 	listView:SetShown(key == "list")
 	shareView:SetShown(key == "share")
+	clanView:SetShown(key == "clan")
 	settingsView:SetShown(key == "settings")
+	Kit.Menu():Hide() -- a list left open would hang over another tab
 	if key ~= "list" then
 		ns.Select(nil)
+		win.count:SetText(ns.Count()) -- "found 2 of 9" belongs to the list and its filters
 	end
 	if key == "settings" then
 		settingsView.Refresh()
 	elseif key == "share" then
 		shareView.Refresh()
+	elseif key == "clan" then
+		clanView.Refresh()
 	else
-		settingsView.controls.soundName:Close()
 		refreshList()
 	end
 end
@@ -814,7 +1037,8 @@ local function build()
 	win.help:SetPoint("RIGHT", win.close, "LEFT", -2, 0)
 
 	win.tabs = Kit.Tabs(win, {
-		{ "list", L.TAB_LIST, "list" }, { "share", L.TAB_SHARE, "users" }, { "settings", L.TAB_SETTINGS, "sliders" },
+		{ "list", L.TAB_LIST, "list" }, { "share", L.TAB_SHARE, "users" }, { "clan", L.TAB_CLAN, "shield" },
+		{ "settings", L.TAB_SETTINGS, "sliders" },
 	}, showTab)
 	win.tabs:SetPoint("TOPLEFT", win, "TOPLEFT", PAD - 8, -HEADER)
 
@@ -823,8 +1047,9 @@ local function build()
 	body:SetSize(INNER, CONTENT_H)
 	listView = buildList(body)
 	shareView = ns.Share.BuildView(body, INNER, CONTENT_H)
+	clanView = ns.Clan.BuildView(body, INNER, CONTENT_H)
 	settingsView = buildSettings(body)
-	win.list, win.share, win.settings = listView, shareView, settingsView
+	win.list, win.share, win.clan, win.settings = listView, shareView, clanView, settingsView
 
 	-- footer: can the addon see anything at all
 	win.status = Kit.Label(win, 11, C.sub)
@@ -842,7 +1067,7 @@ local function build()
 
 	win.tabs:Select("list", true)
 	showTab("list")
-	win:SetScript("OnHide", function() settingsView.controls.soundName:Close() end)
+	win:SetScript("OnHide", function() Kit.Menu():Hide() end)
 
 	-- "5 min ago" and the nearby marks keep moving while the window is open
 	C_Timer.NewTicker(2, ns.Guard("refresh", function()
@@ -894,6 +1119,12 @@ ns.On("LIST_CHANGED", function()
 		if selected and card and card:IsShown() then
 			fillCard()
 		end
+	end
+end)
+
+ns.On("CLAN_CHANGED", function()
+	if win and win:IsShown() and clanView:IsShown() then
+		clanView.Refresh()
 	end
 end)
 
