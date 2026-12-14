@@ -927,7 +927,9 @@ function Share.BuildView(parent, width, height)
 			r.drop:SetStyle("soft")
 			r.drop:SetLabel(L.SHARE_DROP)
 			r.name:SetText(friend.name)
-			r.meta:SetText(string.format(L.SHARE_GOT_ROW, ns.Names(friend.count), date("%d.%m.%Y", friend.at)))
+			-- a friend who is in our clan now: his enemies come by themselves, this list is an old copy
+			r.meta:SetText(ns.Clan.Has(friend.key) and string.format(L.SHARE_GOT_CLAN, ns.Names(friend.count))
+				or string.format(L.SHARE_GOT_ROW, ns.Names(friend.count), date("%d.%m.%Y", friend.at)))
 			r:Show()
 		end
 		for i = #friends + 1, #view.rows do

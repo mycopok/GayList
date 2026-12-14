@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.11" -- the same as in GayList.toc
+ns.VERSION = "1.0.12" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (the build script paints the textures with the same six).
@@ -876,6 +876,8 @@ SlashCmdList["GAYLIST"] = ns.Guard("slash", function(message)
 		ns.Intro()
 	elseif command == "debug" then
 		ns.Debug()
+	elseif command == "shots" then
+		ns.Shots()
 	else
 		ns.Print(L.HELP)
 	end

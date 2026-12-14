@@ -159,7 +159,7 @@ local function whoItems()
 		end
 		for _, member in ipairs(members) do
 			if not member.mine and member.count > 0 and #list < 19 then
-				list[#list + 1] = { member.key, member.name .. " (" .. member.count .. ")" }
+				list[#list + 1] = { member.list, member.name .. " (" .. member.count .. ")" }
 			end
 		end
 	else
@@ -273,7 +273,7 @@ local function bindRow(row, entry)
 	local holders = ns.Clan.Holders(entry)
 	local clanmate = holders and (holders[1].name .. (holders[2] and (" +" .. (#holders - 1)) or "")) or nil
 	x, room = placeChip(row, row.clan, clanmate, x, room)
-	x = placeChip(row, row.friend, entry.from, x, room)
+	x = placeChip(row, row.friend, not ns.Clan.Covers(entry) and entry.from or nil, x, room)
 	placeChip(row, row.near, near and L.ROW_NEAR or nil, x, row.nearWidth + CHIP_GAP)
 
 	local meta = ns.Describe(entry, true)
@@ -668,9 +668,12 @@ local function fillCard()
 		card.seen.set(L.CARD_NEVER_SEEN)
 	end
 	card.paid.set(entry.lastRevenge and string.format(L.CARD_REVENGE, ns.Ago(entry.lastRevenge)) or nil)
-	card.friend.set(entry.from and (entry.fromKills or 0) > 0
-		and string.format(L.CARD_FRIEND_KILLS, entry.from, ns.Times(entry.fromKills)) or nil)
-	card.friendNote.set(entry.from and entry.fromNote and string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote) or nil)
+	-- what a friend's list said of him, unless that friend is a clanmate who has him: the clan's
+	-- lines below say the same, and newer
+	local friend = not ns.Clan.Covers(entry) and entry.from or nil
+	card.friend.set(friend and (entry.fromKills or 0) > 0
+		and string.format(L.CARD_FRIEND_KILLS, friend, ns.Times(entry.fromKills)) or nil)
+	card.friendNote.set(friend and entry.fromNote and string.format(L.ROW_FRIEND_NOTE, friend, entry.fromNote) or nil)
 	-- the clan: who has him and how often he killed each, a note of theirs, the paybacks
 	local holders = ns.Clan.Holders(entry)
 	local clanText
@@ -1152,6 +1155,41 @@ function ns.Toggle()
 	else
 		ns.Open()
 	end
+end
+
+-- /gay shots: the game's own screenshot of every tab of the window, one after another, with the
+-- lines of /gay debug in the chat. They land in the game's Screenshots folder: the addon as the
+-- game really draws it, for whoever works on it. Where the game gives an addon no screenshot,
+-- the tabs still change by themselves and the player presses Print Screen on each.
+local SHOT_TABS = { "list", "share", "clan", "settings" }
+local SHOT_EVERY = 2.5 -- seconds a tab stays up
+local shooting = false
+
+function ns.Shots()
+	if shooting then
+		return
+	end
+	shooting = true
+	local shoot = type(Screenshot) == "function" and Screenshot or nil
+	ns.Print(string.format(shoot and L.SHOTS_START or L.SHOTS_MANUAL, math.ceil(#SHOT_TABS * SHOT_EVERY)))
+	ns.Debug()
+	local taken = 0
+	for i, tab in ipairs(SHOT_TABS) do
+		ns.After((i - 1) * SHOT_EVERY, "shots", function()
+			ns.Open(tab)
+		end)
+		ns.After((i - 1) * SHOT_EVERY + 1.2, "shots", function()
+			if shoot and pcall(shoot) then
+				taken = taken + 1
+			end
+		end)
+	end
+	ns.After(#SHOT_TABS * SHOT_EVERY, "shots", function()
+		shooting = false
+		if shoot then
+			ns.Print(string.format(L.SHOTS_DONE, taken))
+		end
+	end)
 end
 
 ns.On("LIST_CHANGED", function()

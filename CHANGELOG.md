@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.12
+
+2026-12-14
+
+- A clan knows players who play more than one character. Another character of yours comes into your clan by itself: log in with it, and as soon as somebody of the clan is in the game it is a member, with nothing to type and nobody to ask.
+- The "Clan" tab shows a player once, under the name of his first character, with his other characters after it and the one he is in the game with. The news, the "is in the game" line and the payback notice name the character and the player.
+- Leaving the clan, putting a player out and hiding a player's enemies now go for the player: all his characters at once. The one who leads does so with any character of his.
+- An enemy who came with a friend's list is no longer marked twice when that friend is now in your clan: one chip, the clan's. The "Friends" tab says that his enemies come by themselves now.
+- /gay shots walks through the tabs of the window and takes the game's own screenshot of each, for reports.
+- Members with an older version stay in the clan as before; they see every character as a member of its own until they update.
+
 ## 1.0.11
 
 2026-12-14

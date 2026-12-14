@@ -4,7 +4,9 @@
 -- The addons talk by hidden whispers (Net.lua) and nobody else carries anything: a member hears
 -- from the others while they are in the game together, and any of them passes on what he holds
 -- of those who are not.
---   * the roster: one record per member with the time of its last change, the later one wins;
+--   * the roster: one record per member with the time of its last change, the later one wins.
+--     A member is a character. A player with several characters has a record for each, and
+--     every later one says "of" the first: the clan shows and treats them as one player;
 --   * the lists: each member's own entries, with a number that grows with every change, so
 --     only what is new travels.
 -- Messages are "C" and a letter, fields joined with ":", built of letters, digits and "-_!."
@@ -153,6 +155,83 @@ local function voice(c)
 	return eldest(c, function(key) return c.chars[key] end)
 end
 
+-- The characters of this account that are in the clan, this one left out.
+local function ownOther(c)
+	return eldest(c, function(key) return c.chars[key] and key ~= ns.myKey end)
+end
+
+-- Several characters of one player: a record says "of" another when both are his, and the
+-- characters of this account are his whatever the records say. Returns, for every member that
+-- is in, the key of his player's first character among those that are in.
+local function players(c)
+	local parent = {}
+	local function find(key)
+		while parent[key] do
+			key = parent[key]
+		end
+		return key
+	end
+	local function tie(a, b)
+		a, b = find(a), find(b)
+		if a ~= b then
+			parent[b] = a
+		end
+	end
+	local own
+	for key, m in pairs(c.members) do
+		local other = m.of and ns.Key(m.of)
+		if other and c.members[other] then
+			tie(key, other)
+		end
+		if c.chars[key] then
+			if own then
+				tie(own, key)
+			else
+				own = key
+			end
+		end
+	end
+	local first, head = {}, {}
+	for key, m in pairs(c.members) do
+		if m.state == "in" then
+			local root = find(key)
+			local best = first[root]
+			if not best or m.joined < c.members[best].joined or (m.joined == c.members[best].joined and key < best) then
+				first[root] = key
+			end
+		end
+	end
+	for key, m in pairs(c.members) do
+		if m.state == "in" then
+			head[key] = first[find(key)]
+		end
+	end
+	return head
+end
+
+-- Every character of the player that member is, the member itself among them.
+local function sameplayer(c, key)
+	local head = players(c)
+	local list = {}
+	for other, first in pairs(head) do
+		if first == head[key] then
+			list[#list + 1] = other
+		end
+	end
+	return list
+end
+
+-- A member's name for a line of text: one who plays another character than his first is told
+-- with both, "Alt (Main)".
+local function callName(c, key)
+	local first = players(c)[key]
+	local name = c.members[key].name
+	if first and first ~= key then
+		return name .. " (" .. c.members[first].name .. ")"
+	end
+	return name
+end
+
 local function newList()
 	return { rev = 0, base = 0, records = {}, gone = {} }
 end
@@ -192,6 +271,7 @@ local function checkSaved()
 			c.members[key] = nil
 		else
 			m.joined = type(m.joined) == "number" and m.joined or m.at
+			m.of = type(m.of) == "string" and Net.Name(m.of) or nil
 		end
 	end
 	for key, list in pairs(c.lists) do
@@ -243,6 +323,8 @@ local function checkWish()
 	end
 	w.doors = doors
 	w.name = w.name and plain(w.name, NAME_MAX)
+	w.own = w.own == true or nil
+	w.turn = type(w.turn) == "number" and w.turn >= 0 and math.floor(w.turn) or nil
 end
 
 -- The clan's enemies on our list ------------------------------------------------------------------
@@ -344,6 +426,25 @@ function Clan.Names(holders)
 		text = text .. " " .. string.format(L.CLAN_AND_MORE, #holders - 2)
 	end
 	return text
+end
+
+-- True when the friend whose list this player came with is a clanmate who has him as well: the
+-- clan says whose enemy he is then, and the same name is not shown a second time as a friend's.
+function Clan.Covers(entry)
+	local who = held[entry]
+	if not (who and entry.from) then
+		return false
+	end
+	local c = clan()
+	local head = c and players(c) or {}
+	local key = ns.Key(entry.from)
+	local friend = head[key] or key -- whichever character of his gave us the list
+	for _, holder in ipairs(who) do
+		if (head[holder.key] or holder.key) == friend then
+			return true
+		end
+	end
+	return false
 end
 
 -- The first note somebody of the clan wrote about him, and who wrote it.
@@ -574,7 +675,7 @@ end
 local function rosterSum(c)
 	local lines = {}
 	for key, m in pairs(c.members) do
-		lines[#lines + 1] = key .. "|" .. m.state .. "|" .. m.at .. "|" .. m.joined
+		lines[#lines + 1] = key .. "|" .. m.state .. "|" .. m.at .. "|" .. m.joined .. (m.of and ("|" .. ns.Key(m.of)) or "")
 	end
 	table.sort(lines)
 	return Share.Sum(table.concat(lines, "\n"))
@@ -592,11 +693,14 @@ local function listsSum(c)
 	return Share.Sum(table.concat(pairs_, ".")), pairs_
 end
 
--- The roster as a text: the clan's name and age, then a line for every record.
+-- The roster as a text: the clan's name and age, then a line for every record. A record of a
+-- player's second character ends with the name of his first (an addon before 1.0.12 does not
+-- read that far, and passes the record on without it).
 local function rosterText(c)
 	local lines = { "R\t" .. c.name .. "\t" .. c.founded .. "\t" .. (c.key or "") .. "\t" .. (c.keyAt or 0) }
 	for _, m in pairs(c.members) do
 		lines[#lines + 1] = m.name .. "\t" .. (m.state == "in" and "i" or "o") .. "\t" .. m.at .. "\t" .. m.joined
+			.. (m.of and ("\t" .. m.of) or "")
 	end
 	return table.concat(lines, "\n")
 end
@@ -705,18 +809,29 @@ local function merge(c, lines)
 		if name and state and at and joined and at > 0 and at <= limit and joined > 0 and joined <= at then
 			at, joined = math.floor(at), math.floor(joined)
 			local key = ns.Key(name)
-			theirs[#theirs + 1] = key .. "|" .. state .. "|" .. at .. "|" .. joined
+			local of = f[5] and f[5] ~= "" and Net.Name(f[5]) or nil
+			if of and ns.Key(of) == key then
+				of = nil
+			end
+			theirs[#theirs + 1] = key .. "|" .. state .. "|" .. at .. "|" .. joined .. (of and ("|" .. ns.Key(of)) or "")
 			local old = c.members[key]
 			local newer = not old or at > old.at or (at == old.at and state == "out" and old.state == "in")
 			local comes = state == "in" and not (old and old.state == "in")
-			if newer and not (comes and inside >= MEMBERS_MAX) then
-				c.members[key] = { name = name, state = state, at = at, joined = joined }
+			if not newer and of and not old.of and at == old.at and state == old.state then
+				-- the record we have, with whose character he is: an older addon left that out on the way
+				old.of = of
+				changed = true
+				if state == "in" and key ~= ns.myKey and not c.chars[key] then
+					feed(c, "alt", name, of)
+				end
+			elseif newer and not (comes and inside >= MEMBERS_MAX) then
+				c.members[key] = { name = name, state = state, at = at, joined = joined, of = of }
 				changed = true
 				if comes then
 					inside = inside + 1
 					new[#new + 1] = key
 					if key ~= ns.myKey then
-						feed(c, "join", name)
+						feed(c, of and "alt" or "join", name, of)
 					end
 				elseif old and old.state == "in" and state == "out" then
 					inside = inside - 1
@@ -774,6 +889,10 @@ end
 local function joined(c)
 	joining, knock = nil, nil
 	ns.db.clanWish = nil
+	local first = ownOther(c)
+	if first then
+		c.members[ns.myKey].of = c.members[first].name -- another character of this account is in already
+	end
 	c.chars[ns.myKey] = true
 	ns.Print(string.format(L.CLAN_JOINED, c.name))
 	ns.Log("clan: joined %s", c.id)
@@ -822,6 +941,18 @@ local function onRoster(senderKey, clanID, lines)
 	end
 	local came = not wasIn
 	if came then
+		local w = ns.db.clanWish
+		if w and w.own and w.char == ns.myKey and not ownOther(c) then
+			-- this character came in by itself because the account was in the clan, and the roster
+			-- says the account's characters were put out meanwhile: so is this one
+			local mine = c.members[ns.myKey]
+			mine.state, mine.at = "out", math.max(stamp(), mine.at + 1)
+			joining, knock, ns.db.clanWish = nil, nil, nil
+			online[senderKey] = GetTime()
+			pushRoster(c, senderKey, true)
+			iAmOut(c, L.CLAN_KICKED)
+			return
+		end
 		joined(c)
 	end
 	online[senderKey] = GetTime()
@@ -1212,18 +1343,19 @@ local function onKill(c, key, m, rest)
 	times[#times + 1] = t
 	local entry = (guid ~= "" and ns.byGuid[guid]) or ns.db.players[ns.Key(name)]
 	local mine = entry ~= nil and ns.IsOwn(entry)
+	local who = callName(c, key)
 	if entry then
 		entry.avenged = (entry.avenged or 0) + 1
-		entry.avengedBy, entry.avengedAt = m.name, time()
+		entry.avengedBy, entry.avengedAt = who, time()
 		name = entry.name
 	end
-	feed(c, "kill", m.name, name)
-	ns.Log("clan: %s paid back %s%s", m.name, name, mine and " for us" or "")
+	feed(c, "kill", who, name)
+	ns.Log("clan: %s paid back %s%s", who, name, mine and " for us" or "")
 	if mine and ns.opt.clanToast then
-		Clan.Toast(L.CLAN_TOAST_TITLE, string.format(L.CLAN_PUNISHED, m.name, colored(entry, name)))
+		Clan.Toast(L.CLAN_TOAST_TITLE, string.format(L.CLAN_PUNISHED, who, colored(entry, name)))
 	end
 	if ns.opt.clanChat then
-		ns.Print(string.format(mine and L.CLAN_PUNISHED_MINE or L.CLAN_PUNISHED, m.name, colored(entry, name)))
+		ns.Print(string.format(mine and L.CLAN_PUNISHED_MINE or L.CLAN_PUNISHED, who, colored(entry, name)))
 	end
 	ns.Fire("LIST_CHANGED")
 	ns.Fire("CLAN_CHANGED")
@@ -1263,11 +1395,45 @@ local function waitingLine(w)
 	return w.code and L.CLAN_ST_WISH_LATER or string.format(L.CLAN_ST_WISH_LATER_NAME, w.doors[1])
 end
 
+-- A character of an account that is in the clan with another character comes in by itself: it
+-- asks with the key of the clan's code, which the account has, and any member who is in the
+-- game lets it in without a question. Whom it asks: ten members at a time, the next ten at the
+-- next try, so that a big clan is asked all around.
+local OWN_DOORS = 10
+
+local function ownDoors(c, w)
+	local names = {}
+	for key, m in pairs(c.members) do
+		if m.state == "in" and not c.chars[key] then
+			names[#names + 1] = m.name
+		end
+	end
+	table.sort(names)
+	local doors = {}
+	local from = (w and w.turn or 0) % math.max(#names, 1)
+	for i = 1, math.min(#names, OWN_DOORS) do
+		doors[i] = names[(from + i - 1) % #names + 1]
+	end
+	return doors, #names
+end
+
 -- Asks every member the wish names. Who is not in the game says nothing: the next try is his.
 local function knockNow()
 	local w = wish()
 	if not w or me(clan()) or joining then
 		return
+	end
+	if w.own then
+		local c = clan()
+		local doors, all = {}, 0
+		if c and c.id == w.clan then
+			doors, all = ownDoors(c, w)
+		end
+		if #doors == 0 then
+			ns.db.clanWish, knock = nil, nil
+			return
+		end
+		w.doors, w.turn, w.at = doors, ((w.turn or 0) + #doors) % all, stamp()
 	end
 	if stamp() - w.at >= WISH_FOR then
 		endWish("idle", nil)
@@ -1533,7 +1699,7 @@ local function onMessage(text, sender)
 	if not isOnline(key) then
 		online[key] = GetTime()
 		if ns.opt.clanOnline then
-			ns.Print(string.format(L.CLAN_ONLINE, m.name))
+			ns.Print(string.format(L.CLAN_ONLINE, callName(c, key)))
 		end
 		ns.Fire("CLAN_CHANGED")
 	end
@@ -1599,7 +1765,16 @@ function Clan.Leader()
 	return c and eldest(c) or nil
 end
 
--- The members in the game first, then by name: { key, name, online, me, leader, count, muted }.
+-- True when the player at this keyboard leads the clan: with whichever character of his.
+function Clan.Leading()
+	local c = clan()
+	return me(c) ~= nil and c.chars[eldest(c)] == true
+end
+
+-- The players of the clan, those in the game first, then by name. A player is all the
+-- characters he has in it, under the name of the first:
+-- { key, name, chars = { names of the others }, online, as (the character he is in the game with,
+--   when it is not the first), me, mine, leader, count, list (the key his list is kept under), muted }.
 function Clan.Members()
 	local c = clan()
 	local list = {}
@@ -1607,20 +1782,47 @@ function Clan.Members()
 		return list
 	end
 	local leader = eldest(c)
+	local head = players(c)
+	local byHead = {}
 	for key, m in pairs(c.members) do
 		if m.state == "in" then
-			local count = 0
-			local theirs = c.lists[c.chars[key] and voice(c) or key]
+			local first = head[key]
+			local player = byHead[first]
+			if not player then
+				player = {
+					key = first, name = c.members[first].name, chars = {}, online = false, me = false, mine = false,
+					leader = false, count = 0, list = first, muted = false,
+				}
+				byHead[first] = player
+				list[#list + 1] = player
+			end
+			if key ~= first then
+				player.chars[#player.chars + 1] = m.name
+			end
+			if key == ns.myKey or isOnline(key) then
+				player.online = true
+				if key ~= first and (key == ns.myKey or not player.as) then
+					player.as = m.name
+				end
+			end
+			player.me = player.me or key == ns.myKey
+			player.mine = player.mine or c.chars[key] == true
+			player.leader = player.leader or key == leader
+			player.muted = player.muted or c.muted[key] == true
+			local theirs = c.lists[key]
 			if theirs then
+				local count = 0
 				for _ in pairs(theirs.records) do
 					count = count + 1
 				end
+				if count >= player.count then
+					player.count, player.list = count, key
+				end
 			end
-			list[#list + 1] = {
-				key = key, name = m.name, me = key == ns.myKey, leader = key == leader, count = count,
-				online = key == ns.myKey or isOnline(key), muted = c.muted[key] == true, mine = c.chars[key] == true,
-			}
 		end
+	end
+	for _, player in ipairs(list) do
+		table.sort(player.chars)
 	end
 	table.sort(list, function(a, b)
 		if a.online ~= b.online then
@@ -1749,7 +1951,7 @@ end
 -- A new key: the codes given out before no longer let in by themselves. Only the one who leads.
 function Clan.NewCode()
 	local c = clan()
-	if not me(c) or eldest(c) ~= ns.myKey then
+	if not Clan.Leading() then
 		return nil
 	end
 	newKey(c)
@@ -1768,6 +1970,12 @@ end
 function Clan.Wish()
 	local w = wish()
 	return w and { name = w.name, door = w.doors[1], waiting = knock ~= nil and knock.waiting ~= nil } or nil
+end
+
+-- True while this character is on its way into the clan of its account by itself.
+function Clan.ComingIn()
+	local w = wish()
+	return w ~= nil and w.own == true
 end
 
 -- Asks to be let into a clan. text: the clan's code, or the name of a player who is a member.
@@ -1843,33 +2051,45 @@ function Clan.Unwish()
 end
 
 -- Puts a member out. Only the one who leads can.
+-- Puts a player out, with every character he has in the clan.
 function Clan.Kick(key)
 	local c = clan()
 	local m = c and c.members[key]
-	if not (me(c) and m and m.state == "in") or key == ns.myKey or eldest(c) ~= ns.myKey then
+	if not (Clan.Leading() and m and m.state == "in") or c.chars[key] then
 		return nil
 	end
-	m.state, m.at = "out", math.max(stamp(), m.at + 1)
-	local wasOnline = isOnline(key)
-	memberOut(c, key)
-	feed(c, "kicked", m.name)
-	if wasOnline then
-		sendCode(c, m.name, rosterText(c)) -- so that he knows at once
+	local name = c.members[players(c)[key]].name
+	local tell = {}
+	for _, other in ipairs(sameplayer(c, key)) do
+		local record = c.members[other]
+		record.state, record.at = "out", math.max(stamp(), record.at + 1)
+		if isOnline(other) then
+			tell[#tell + 1] = record.name
+		end
+		memberOut(c, other)
+	end
+	feed(c, "kicked", name)
+	for _, target in ipairs(tell) do
+		sendCode(c, target, rosterText(c)) -- so that he knows at once
 	end
 	spread(c)
-	ns.Print(string.format(L.CLAN_KICKED_HIM, m.name))
+	ns.Print(string.format(L.CLAN_KICKED_HIM, name))
 	reconcile()
 	return true
 end
 
--- This character leaves the clan.
+-- The player leaves the clan: this character and every other of the account.
 function Clan.Leave()
 	local c = clan()
-	local mine = me(c)
-	if not mine then
+	if not me(c) then
 		return nil
 	end
-	mine.state, mine.at = "out", math.max(stamp(), mine.at + 1)
+	for key in pairs(c.chars) do
+		local m = c.members[key]
+		if m and m.state == "in" then
+			m.state, m.at = "out", math.max(stamp(), m.at + 1)
+		end
+	end
 	spread(c)
 	iAmOut(c, L.CLAN_LEFT)
 	return true
@@ -1892,8 +2112,10 @@ end
 -- The enemies of a member we do not want to see are kept off our list.
 function Clan.SetMuted(key, on)
 	local c = clan()
-	if c and c.members[key] and key ~= ns.myKey then
-		c.muted[key] = on and true or nil
+	if c and isIn(c, key) and not c.chars[key] then
+		for _, other in ipairs(sameplayer(c, key)) do
+			c.muted[other] = on and true or nil
+		end
 		reconcile()
 	end
 end
@@ -1948,8 +2170,8 @@ local function helloAll()
 		return
 	end
 	for key, m in pairs(c.members) do
-		if m.state == "in" and key ~= ns.myKey then
-			greet(c, key)
+		if m.state == "in" and key ~= ns.myKey and not c.chars[key] then
+			greet(c, key) -- a character of this account is not in the game while this one is
 		end
 	end
 end
@@ -2006,8 +2228,30 @@ ns.On("LOGIN", function()
 			ns.db.clan = nil -- no character of the account is a member any more
 		elseif me(c) then
 			ns.db.clanWish = nil
-			if not c.key and eldest(c) == ns.myKey then
+			if not c.key and c.chars[eldest(c)] then
 				newKey(c) -- a clan made before its code had a key
+			end
+			local first, mine = voice(c), c.members[ns.myKey]
+			if first ~= ns.myKey and not mine.of then
+				mine.of = c.members[first].name -- called in before the clan knew of a player's characters
+			end
+		elseif not c.members[ns.myKey] then
+			-- the account is in the clan and this character has never been: it comes in by itself
+			local doors = ownDoors(c)
+			if #doors == 0 then
+				-- nobody but this account in the clan: nobody's yes is needed
+				local first = c.members[voice(c)]
+				local t = math.max(stamp(), first.joined + 1) -- the first character stays the first
+				c.members[ns.myKey] = { name = ns.myName, state = "in", at = t, joined = t, of = first.name }
+				c.chars[ns.myKey] = true
+				retag(c)
+				ns.Log("clan: this character is in %s with the account", c.id)
+			elseif not wish() then
+				ns.db.clanWish = {
+					char = ns.myKey, at = stamp(), clan = c.id, key = c.key, name = c.name, code = c.key ~= nil or nil,
+					own = true, doors = doors,
+				}
+				ns.Log("clan: asking to be let in, as a character of the account")
 			end
 		end
 		reconcile()

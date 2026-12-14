@@ -63,7 +63,7 @@ local FEED_TOP, FEED_H = 356, 86
 
 local FEED_TEXT = {
 	kill = "CLAN_FEED_KILL", join = "CLAN_FEED_JOIN", left = "CLAN_FEED_LEFT", kicked = "CLAN_FEED_KICKED", made = "CLAN_FEED_MADE",
-	new = "CLAN_FEED_NEW", news = "CLAN_FEED_NEWS",
+	new = "CLAN_FEED_NEW", news = "CLAN_FEED_NEWS", alt = "CLAN_FEED_ALT",
 }
 
 local function wrapped(parent, size, color, width)
@@ -312,7 +312,7 @@ function Clan.BuildView(parent, width, height)
 			return
 		end
 		local renew
-		if Clan.Leader() == ns.myKey then
+		if Clan.Leading() then
 			renew = {
 				text = L.CLAN_CODE_NEW,
 				onClick = function(button)
@@ -402,7 +402,7 @@ function Clan.BuildView(parent, width, height)
 		mine.counts:SetText(string.format(L.CLAN_COUNTS, Clan.MembersText(#list), inGame))
 		mine.share:Refresh()
 		setStatus(mine.status, L.CLAN_ST_IDLE)
-		local leading = Clan.Leader() == ns.myKey
+		local leading = Clan.Leading()
 		for i, member in ipairs(list) do
 			local r = memberRow(i)
 			if r.member == nil or r.member.key ~= member.key then
@@ -411,10 +411,12 @@ function Clan.BuildView(parent, width, height)
 			r.member = member
 			local color = member.online and C.ok or C.off
 			r.dot:SetVertexColor(color[1], color[2], color[3], member.online and 1 or 0.6)
-			r.name:SetText(member.name .. (member.me and (" |cff" .. Kit.Hex(C.mute) .. L.CLAN_YOU .. "|r") or ""))
+			-- a player is one row: the name of his first character, then the others he has in the clan
+			r.name:SetText(member.name .. (member.me and (" |cff" .. Kit.Hex(C.mute) .. L.CLAN_YOU .. "|r") or "")
+				.. (member.chars[1] and ("  |cff" .. Kit.Hex(C.mute) .. "+ " .. table.concat(member.chars, ", ") .. "|r") or ""))
 			local nameColor = member.online and C.text or C.sub
 			r.name:SetTextColor(nameColor[1], nameColor[2], nameColor[3])
-			local words = { member.online and L.CLAN_IN_GAME or L.CLAN_AWAY }
+			local words = { member.online and (member.as and string.format(L.CLAN_IN_GAME_AS, member.as) or L.CLAN_IN_GAME) or L.CLAN_AWAY }
 			if member.leader then
 				words[#words + 1] = L.CLAN_LEADS
 			end
@@ -464,12 +466,14 @@ function Clan.BuildView(parent, width, height)
 		none:SetShown(c == nil)
 		other:SetShown(c ~= nil and not active)
 		mine:SetShown(active)
-		join:SetShown(not active)
+		-- a character that comes in by itself has nothing to type and nothing to take back
+		local coming = Clan.ComingIn()
+		join:SetShown(not active and not coming)
 		if active then
 			fillMine(c)
 		elseif c then
 			other.title:SetText(c.name)
-			other.body:SetText(L.CLAN_OTHER_BODY)
+			other.body:SetText(coming and L.CLAN_OTHER_OWN or L.CLAN_OTHER_BODY)
 			setStatus(other.status, "")
 			fillJoin(236)
 		else
