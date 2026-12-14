@@ -1266,7 +1266,7 @@ end
 -- Asks every member the wish names. Who is not in the game says nothing: the next try is his.
 local function knockNow()
 	local w = wish()
-	if not w or me(clan()) or joining or Net.Restricted() then
+	if not w or me(clan()) or joining then
 		return
 	end
 	if stamp() - w.at >= WISH_FOR then
@@ -1280,7 +1280,7 @@ local function knockNow()
 	end
 	status("busy", w.name and string.format(L.CLAN_ST_WISH_SENT, w.name) or string.format(L.CLAN_ST_WISH_SENT_NAME, w.doors[1]), "join")
 	ns.After(KNOCK_WAIT, "clan", function()
-		if knock == try and not try.waiting and not joining and wish() == w then
+		if knock == try and not try.waiting and not try.refused and not joining and wish() == w then
 			status("idle", waitingLine(w), "join")
 		end
 	end)
@@ -1698,8 +1698,6 @@ function Clan.Invite(name)
 		status("bad", string.format(L.CLAN_ST_MEMBER, c.members[key].name))
 	elseif inside >= MEMBERS_MAX then
 		status("bad", string.format(L.CLAN_ST_FULL, MEMBERS_MAX))
-	elseif Net.Restricted() then
-		status("bad", L.CLAN_ST_RESTRICTED)
 	else
 		local invite = { id = newID(), at = GetTime(), name = name }
 		invites[key] = invite
@@ -1830,9 +1828,6 @@ function Clan.Join(text)
 		end
 		w = { doors = { name } }
 	end
-	if Net.Restricted() then
-		return bad(L.CLAN_ST_RESTRICTED)
-	end
 	w.char, w.at = ns.myKey, stamp()
 	ns.db.clanWish = w
 	ns.Log("clan: asking to be let in, %s", w.code and "with a code" or "by a name")
@@ -1909,10 +1904,10 @@ function Clan.Line()
 	if not c or not me(c) then
 		local w = wish()
 		if w then
-			return string.format("clan: asking to be let in (%s, %d to ask, %s); messages sent %d, refused %d, waiting %d",
+			return string.format("clan: asking to be let in (%s, %d to ask, %s); messages sent %d, refused %d, waiting %d, heard %d",
 				w.code and "with a code" or "by a name", #w.doors,
 				(joining and "the roster is coming") or (knock and (knock.waiting and "a member is deciding" or "asked this session")) or "not asked yet",
-				Net.sent, Net.refused, Net.Waiting())
+				Net.sent, Net.refused, Net.Waiting(), Net.heard)
 		end
 	end
 	if not c then
@@ -1930,8 +1925,8 @@ function Clan.Line()
 	for _ in pairs(c.lists) do
 		lists = lists + 1
 	end
-	return string.format("clan: %s members %d (in the game %d), lists %d, enemies %d; messages sent %d, refused %d, waiting %d",
-		me(c) and "a member," or "this character is not a member,", members, inGame, lists, Clan.Count(), Net.sent, Net.refused, Net.Waiting())
+	return string.format("clan: %s members %d (in the game %d), lists %d, enemies %d; messages sent %d, refused %d, waiting %d, heard %d",
+		me(c) and "a member," or "this character is not a member,", members, inGame, lists, Clan.Count(), Net.sent, Net.refused, Net.Waiting(), Net.heard)
 end
 
 -- Things that happen ----------------------------------------------------------------------------------
@@ -2077,8 +2072,28 @@ ns.On("PLAYER_GONE", function(key, name)
 				left = left + 1
 			end
 		end
-		if left == 0 and not knock.waiting then
+		if left == 0 and not knock.waiting and not knock.refused then
 			status("idle", waitingLine(w), "join")
+		end
+	end
+end)
+
+-- The game did not take a message for a player, and it is neither its speed limit nor "he is
+-- not online". A call or a request to be let in that waits for his answer says so with the
+-- game's answer in it; the request stays and is asked again later like any other.
+ns.On("NET_REFUSED", function(key, name, answer)
+	if invites[key] then
+		invites[key] = nil
+		status("bad", string.format(L.CLAN_ST_REFUSED, answer))
+	end
+	local w = wish()
+	if w and knock and not joining and not knock.heard[key] then
+		for _, door in ipairs(w.doors) do
+			if ns.Key(door) == key then
+				knock.heard[key], knock.refused = "refused", true
+				status("bad", string.format(L.CLAN_ST_REFUSED, answer), "join")
+				break
+			end
 		end
 	end
 end)

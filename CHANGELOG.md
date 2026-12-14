@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.11
+
+2026-12-14
+
+- Clans work on the realms where the game reports that addon chat is restricted. The addon took that report for "no messages at all" and would not call anybody into a clan or ask to be let into one, although the hidden whispers a clan talks with pass there as everywhere. It no longer asks ahead: it sends, and goes by what the game answers.
+- When the game does not take a message, the "Clan" tab says so at once, with the game's answer in it, instead of waiting for a reply that cannot come.
+
 ## 1.0.10
 
 2026-12-14
