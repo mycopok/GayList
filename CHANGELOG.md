@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.13
+
+2026-12-14
+
+- A name is no longer said twice beside an enemy who came from the clan or from a friend. The chip after his name says whose enemy he is, so the note under it stands alone, without "X says:", and the line that tells how he got on the list no longer repeats the name. The same on the player's card and in the alert. When several clanmates have him, the note still says who wrote it.
+- "Long range" no longer promises 60 yards. The game takes that number, but draws the nameplate of a player who is not your target no farther than 40 to 45 yards. The line at the bottom of the window now reads "long range" without a number, and the option says what it really gives.
+- Four lines of the settings that were cut short with dots can be read in full.
+- /gay shots also takes the card of a player and the settings from top to bottom.
+
 ## 1.0.12
 
 2026-12-14

@@ -176,15 +176,17 @@ end
 -- One row of the list ---------------------------------------------------------------------------
 
 -- How he got here, in a few words. short: without the names of the clan (the card lists them).
-local function sourceText(entry, short)
+-- How he got on the list. named: whose enemy he is stands right beside these words (a chip, the
+-- next line), so the name is not said again.
+local function sourceText(entry, named)
 	if entry.source == "kill" then
 		return L.SRC_KILL
 	elseif entry.source == "assist" then
 		return L.SRC_ASSIST
 	elseif entry.source == "clan" and ns.Clan.Holds(entry) then
-		return short and L.SRC_CLAN_SHORT or string.format(L.SRC_CLAN, ns.Clan.Names(ns.Clan.Holders(entry)))
+		return named and L.SRC_CLAN_SHORT or string.format(L.SRC_CLAN, ns.Clan.Names(ns.Clan.Holders(entry)))
 	elseif entry.source == "friend" and entry.from then
-		return string.format(L.SRC_FRIEND, entry.from)
+		return named and L.SRC_FRIEND_SHORT or string.format(L.SRC_FRIEND, entry.from)
 	end
 	return L.SRC_MANUAL
 end
@@ -282,22 +284,26 @@ local function bindRow(row, entry)
 	end
 	row.meta:SetText(meta)
 
-	-- the third line: our note, else the clan's or the friend's, else how he got here
+	-- the third line: our note, else the clan's or the friend's, else how he got here. A name
+	-- that stands in a chip after the player's name is not said again here: the one clanmate
+	-- who has him, the friend whose list he came with.
+	local clanNamed = holders ~= nil and not holders[2] and row.clan.text:IsShown()
+	local friendNamed = not holders and row.friend.text:IsShown()
 	local color = C.mute
 	local theirs, writer = ns.Clan.Note(entry)
 	if entry.note and entry.note ~= "" then
 		row.extra:SetText(entry.note)
 		color = C.gold
 	elseif theirs then
-		row.extra:SetText(string.format(L.ROW_FRIEND_NOTE, writer, theirs))
+		row.extra:SetText(ns.NoteBy(writer, theirs, clanNamed))
 		color = C.sub
-	elseif entry.fromNote and entry.from then
-		row.extra:SetText(string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote))
+	elseif entry.fromNote and entry.fromNote ~= "" and entry.from then
+		row.extra:SetText(ns.NoteBy(entry.from, entry.fromNote, friendNamed))
 		color = C.sub
 	elseif entry.lastKill then
 		row.extra:SetText(string.format(L.ROW_KILLED, ns.Ago(entry.lastKill)) .. (entry.lastKillZone and (", " .. entry.lastKillZone) or ""))
 	else
-		row.extra:SetText(sourceText(entry))
+		row.extra:SetText(sourceText(entry, (entry.source == "clan" and clanNamed) or (entry.source == "friend" and friendNamed)))
 	end
 	row.extra:SetTextColor(color[1], color[2], color[3])
 
@@ -656,7 +662,7 @@ local function fillCard()
 	card.assists.set(entry.assists)
 	card.revenge.set(entry.revenge)
 
-	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry, true)))
+	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry, entry.source == "clan")))
 	card.killed.set(entry.lastKill and (string.format(L.CARD_KILLED, ns.Ago(entry.lastKill))
 		.. (entry.lastKillZone and (", " .. entry.lastKillZone) or "")) or nil)
 	card.gang.set(gangText(entry))
@@ -673,7 +679,9 @@ local function fillCard()
 	local friend = not ns.Clan.Covers(entry) and entry.from or nil
 	card.friend.set(friend and (entry.fromKills or 0) > 0
 		and string.format(L.CARD_FRIEND_KILLS, friend, ns.Times(entry.fromKills)) or nil)
-	card.friendNote.set(friend and entry.fromNote and string.format(L.ROW_FRIEND_NOTE, friend, entry.fromNote) or nil)
+	-- his name is on the card already when the first line says whose list, or the line above how often
+	card.friendNote.set(friend and entry.fromNote and entry.fromNote ~= ""
+		and ns.NoteBy(friend, entry.fromNote, entry.source == "friend" or (entry.fromKills or 0) > 0) or nil)
 	-- the clan: who has him and how often he killed each, a note of theirs, the paybacks
 	local holders = ns.Clan.Holders(entry)
 	local clanText
@@ -690,7 +698,7 @@ local function fillCard()
 	end
 	card.clan.set(clanText)
 	local theirs, writer = ns.Clan.Note(entry)
-	card.clanNote.set(theirs and string.format(L.ROW_FRIEND_NOTE, writer, theirs) or nil)
+	card.clanNote.set(theirs and ns.NoteBy(writer, theirs, not holders[2]) or nil) -- one holder: named in the line above
 	card.avenged.set((entry.avenged or 0) > 0 and string.format(L.CARD_AVENGED, ns.Times(entry.avenged), entry.avengedBy or "?",
 		ns.Ago(entry.avengedAt) or "") or nil)
 
@@ -1027,9 +1035,8 @@ local function updateStatus()
 		return
 	end
 	local on = ns.NameplatesOn() ~= false
-	local range = on and ns.PlateRange()
 	win.status:SetText(L.STATUS_LABEL .. " |cff" .. ns.Hex(on and C.ok or C.amber) .. (on and L.STATE_ON or L.STATE_OFF) .. "|r"
-		.. (range and (", " .. string.format(L.STATUS_RANGE, range)) or ""))
+		.. (on and ns.LongRange() and (", " .. L.STATUS_RANGE) or ""))
 	win.fix:SetShown(not on)
 	win.version:SetShown(on) -- the two share the corner
 end
@@ -1157,35 +1164,66 @@ function ns.Toggle()
 	end
 end
 
--- /gay shots: the game's own screenshot of every tab of the window, one after another, with the
--- lines of /gay debug in the chat. They land in the game's Screenshots folder: the addon as the
--- game really draws it, for whoever works on it. Where the game gives an addon no screenshot,
--- the tabs still change by themselves and the player presses Print Screen on each.
-local SHOT_TABS = { "list", "share", "clan", "settings" }
-local SHOT_EVERY = 2.5 -- seconds a tab stays up
+-- /gay shots: the game's own screenshot of every screen of the window, one after another, with
+-- the lines of /gay debug in the chat: the list, the card of a player (one who came from the
+-- clan or a friend, when there is one), the Friends and Clan tabs, the settings from top to
+-- bottom. They land in the game's Screenshots folder: the addon as the game really draws it,
+-- for whoever works on it. Where the game gives an addon no screenshot, the screens still
+-- change by themselves and the player presses Print Screen on each.
+local SHOT_EVERY = 2.5 -- seconds a screen stays up
+local SHOT_PAGES = 6 -- of the settings, at most
 local shooting = false
+
+-- The player whose card is shown: the first by name of those somebody else has, else the first.
+local function shotEntry()
+	local best, bestBorrowed
+	for _, entry in pairs(ns.db.players) do
+		local borrowed = ns.Clan.Holders(entry) ~= nil or entry.from ~= nil
+		if not best or (borrowed and not bestBorrowed) or (borrowed == bestBorrowed and entry.key < best.key) then
+			best, bestBorrowed = entry, borrowed
+		end
+	end
+	return best
+end
 
 function ns.Shots()
 	if shooting then
 		return
 	end
 	shooting = true
+	ns.Open("settings") -- built now, so that its height is known
+	local scroll = settingsView.scroll
+	local page = math.max(scroll.viewHeight - 40, 100)
+	local pages = math.min(SHOT_PAGES, math.ceil(math.max(scroll.contentHeight - scroll.viewHeight, 0) / page) + 1)
+	local steps = {
+		function() ns.Select(nil) ns.Open("list") end,
+		function() ns.Select(shotEntry()) end,
+		function() ns.Select(nil) ns.Open("share") end,
+		function() ns.Open("clan") end,
+	}
+	for n = 1, pages do
+		steps[#steps + 1] = function()
+			ns.Open("settings")
+			scroll:ScrollTo((n - 1) * page, true)
+		end
+	end
+	steps[1]()
 	local shoot = type(Screenshot) == "function" and Screenshot or nil
-	ns.Print(string.format(shoot and L.SHOTS_START or L.SHOTS_MANUAL, math.ceil(#SHOT_TABS * SHOT_EVERY)))
+	ns.Print(string.format(shoot and L.SHOTS_START or L.SHOTS_MANUAL, math.ceil(#steps * SHOT_EVERY)))
 	ns.Debug()
 	local taken = 0
-	for i, tab in ipairs(SHOT_TABS) do
-		ns.After((i - 1) * SHOT_EVERY, "shots", function()
-			ns.Open(tab)
-		end)
+	for i, step in ipairs(steps) do
+		ns.After((i - 1) * SHOT_EVERY, "shots", step)
 		ns.After((i - 1) * SHOT_EVERY + 1.2, "shots", function()
 			if shoot and pcall(shoot) then
 				taken = taken + 1
 			end
 		end)
 	end
-	ns.After(#SHOT_TABS * SHOT_EVERY, "shots", function()
+	ns.After(#steps * SHOT_EVERY, "shots", function()
 		shooting = false
+		scroll:ScrollTo(0, true)
+		ns.Open("list")
 		if shoot then
 			ns.Print(string.format(L.SHOTS_DONE, taken))
 		end

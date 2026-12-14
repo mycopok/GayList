@@ -414,11 +414,13 @@ local function describe(item)
 	if entry.note and entry.note ~= "" then
 		return who, stats, entry.note, true
 	end
+	-- the row above names the one clanmate, or the friend, whose enemy he is: his note needs no name then
+	local borrowed = not ns.IsOwn(entry)
 	local theirs, whose = ns.Clan.Note(entry)
 	if theirs then
-		return who, stats, string.format(L.ROW_FRIEND_NOTE, whose, theirs), false
+		return who, stats, ns.NoteBy(whose, theirs, borrowed and not holders[2]), false
 	elseif entry.from and entry.fromNote and entry.fromNote ~= "" then
-		return who, stats, string.format(L.ROW_FRIEND_NOTE, entry.from, entry.fromNote), false
+		return who, stats, ns.NoteBy(entry.from, entry.fromNote, borrowed and not holders), false
 	end
 	return who, stats, nil, false
 end

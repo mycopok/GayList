@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.12" -- the same as in GayList.toc
+ns.VERSION = "1.0.13" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (the build script paints the textures with the same six).
@@ -389,6 +389,13 @@ function ns.OwnSource(entry)
 	return (entry.kills > 0 and "kill") or (entry.assists > 0 and "assist") or "manual"
 end
 
+-- A note somebody else wrote of him, as a line. The writer's name goes before the words, unless
+-- it stands right beside the note anyway (the chip after the name, the line above): then the
+-- note alone, and the name is not said twice.
+function ns.NoteBy(writer, note, named)
+	return named and note or string.format(L.ROW_FRIEND_NOTE, writer, note)
+end
+
 -- Whose enemy he is, for the choice of how loud to be about him: "mine", "clan" or "friend".
 function ns.Whose(entry)
 	if ns.IsOwn(entry) then
@@ -692,6 +699,15 @@ function ns.PlateRange()
 	return value and tonumber(value) or nil
 end
 
+-- True while the long range is asked for and the game holds a bigger number than before the
+-- addon asked. The number itself is not shown anywhere: the game takes 60 and still draws a
+-- nameplate of a player who is not the target no farther than 40 to 45 yards (measured with
+-- the black box over five sessions, 2026-12-14).
+function ns.LongRange()
+	local now = ns.PlateRange()
+	return ns.opt.range == true and ns.db.rangeWas ~= nil and now ~= nil and now > ns.db.rangeWas
+end
+
 -- Asks the game for the long range, the plain way any setting is changed. What comes back is
 -- the client's own limit: a value it cut or refused is not asked for again this session.
 local rangeLimit
@@ -713,7 +729,7 @@ local function raiseRange()
 		ns.db.rangeWas = ns.db.rangeWas or now
 		if not ns.db.rangeSaid then
 			ns.db.rangeSaid = true -- said once for good: another addon may put the old value back at every login
-			ns.Print(string.format(L.RANGE_RAISED, got, now))
+			ns.Print(string.format(L.RANGE_RAISED, now))
 		end
 		ns.Fire("PLATES_CHANGED")
 	end
