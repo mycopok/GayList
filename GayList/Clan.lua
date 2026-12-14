@@ -1230,10 +1230,18 @@ end
 
 -- Words of the members ------------------------------------------------------------------------------
 
+local toldVersion = {} -- member key -> true: told which version we run, this session
+
 local function onHello(c, key, m, rest)
 	local answer, roster, lists = rest:match("^([01]):(" .. HEX8 .. "):(" .. HEX8 .. ")$")
 	if not answer then
 		return
+	end
+	if not toldVersion[key] then
+		-- once a session each member hears which version we run: who has an older one learns
+		-- that a newer is out. A version before 1.0.15 does not know the word and passes it by.
+		toldVersion[key] = true
+		Net.Send(m.name, "CV:" .. c.id .. ":" .. ns.VERSION)
 	end
 	if answer == "1" then
 		-- he has just come in: what he was told before does not count
@@ -1719,6 +1727,8 @@ local function onMessage(text, sender)
 		onPiece(key, clanID, rest)
 	elseif kind == "K" then
 		onKill(c, key, m, rest)
+	elseif kind == "V" then
+		ns.HeardVersion(rest)
 	elseif kind == "P" then
 		local at, pass = rest:match("^([0-9]+):(" .. HEX8 .. ")$")
 		if at then

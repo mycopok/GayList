@@ -151,9 +151,17 @@ Made for WoW Forever.
 
 ## 🔄 Updates
 
-New versions come out on the [Releases](https://github.com/mycopok/GayList/releases) page, and [the changelog](CHANGELOG.md) says what each one brings. To hear about them, press **Watch**, **Custom**, **Releases** at the top of this page.
+**One double click (Windows).** Download **[Update-GayList.bat](https://github.com/mycopok/GayList/releases/latest/download/Update-GayList.bat)** once and keep it anywhere, the desktop will do. Run it whenever a new version is out: it fetches the newest release and puts it in place of the old one. If the game is open, type `/reload` afterwards.
 
-To update, delete the old `GayList` folder in `AddOns` and unpack the new archive in its place. Your list and your settings stay: the game keeps them in its own `WTF` folder, not in the addon.
+- It finds the game by itself. If it cannot, put the file into `World of Warcraft\_forever_\Interface\AddOns` and run it there. In that folder it also installs the addon from nothing.
+- Windows may ask whether to run a file that came from the internet: allow it. The file is a plain script you can [read here](Update-GayList.bat): it downloads the release archive of this repository and writes only the `GayList` folder.
+- Your list and your settings stay: the game keeps them in its own `WTF` folder, not in the addon.
+
+**The addon tells you when to update.** When a clanmate runs a newer version, a line in the chat and the corner of the window say that it is out. An addon cannot download anything by itself: the game gives addons no internet and no files, so the update always happens outside the game.
+
+**By hand.** Delete the old `GayList` folder in `AddOns` and unpack the new archive in its place.
+
+New versions come out on the [Releases](https://github.com/mycopok/GayList/releases) page, and [the changelog](CHANGELOG.md) says what each one brings. To hear about them, press **Watch**, **Custom**, **Releases** at the top of this page.
 
 ## 💬 Feedback
 

@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.14" -- the same as in GayList.toc
+ns.VERSION = "1.0.15" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (the build script paints the textures with the same six).
@@ -387,6 +387,55 @@ end
 -- friend or the clan and has earned his own place since).
 function ns.OwnSource(entry)
 	return (entry.kills > 0 and "kill") or (entry.assists > 0 and "assist") or "manual"
+end
+
+-- A newer version of the addon -----------------------------------------------------------------
+-- An addon cannot fetch anything: the game gives it no network and no files. What it can do is
+-- hear which version the others run (clanmates tell theirs) and say that a newer one is out.
+-- The player then updates outside the game. The newest version heard is kept in the saved file
+-- until this copy has caught up.
+
+-- "1.0.14" as a number that compares; nil for anything else.
+local function versionNumber(version)
+	if type(version) ~= "string" or #version > 11 then
+		return nil
+	end
+	local a, b, c = version:match("^([0-9]+)%.([0-9]+)%.([0-9]+)$")
+	if not a or #a > 3 or #b > 3 or #c > 3 then
+		return nil
+	end
+	return tonumber(a) * 1000000 + tonumber(b) * 1000 + tonumber(c)
+end
+
+-- The newest version heard of that is newer than this one, or nil.
+function ns.NewerVersion()
+	local known = ns.db and ns.db.newer
+	local theirs = versionNumber(known)
+	return theirs and theirs > versionNumber(ns.VERSION) and known or nil
+end
+
+local saidNewer = false
+
+local function sayNewer()
+	local newer = ns.NewerVersion()
+	if newer and not saidNewer then
+		saidNewer = true -- once a session
+		ns.Print(string.format(L.UPDATE_OUT, newer, ns.VERSION))
+	end
+end
+
+-- Somebody runs this version.
+function ns.HeardVersion(version)
+	local theirs = versionNumber(version)
+	if not theirs or theirs <= versionNumber(ns.VERSION) then
+		return
+	end
+	if theirs > (versionNumber(ns.db.newer) or 0) then
+		ns.db.newer = version
+		ns.Log("version %s is out, this is %s", version, ns.VERSION)
+		ns.Fire("VERSION_NEWER")
+	end
+	sayNewer()
 end
 
 -- The friend whose list this player came with, as long as that is still worth saying: nil once
@@ -851,11 +900,15 @@ ns.Event("PLAYER_LOGIN", function()
 		ns.myKey = name and ns.Key(name) or nil
 	end
 	ns.Fire("LOGIN")
+	if not ns.NewerVersion() then
+		ns.db.newer = nil -- this copy has caught up, or the saved value was no version
+	end
 	ns.After(4, "welcome", function()
 		ns.Print(string.format(L.WELCOME, ns.Count()))
 		if ns.NameplatesOn() == false then
 			ns.Print(L.PLATES_HINT)
 		end
+		sayNewer()
 	end)
 end)
 

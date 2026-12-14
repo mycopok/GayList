@@ -1041,6 +1041,10 @@ local function updateStatus()
 		.. (on and ns.LongRange() and (", " .. L.STATUS_RANGE) or ""))
 	win.fix:SetShown(not on)
 	win.version:SetShown(on) -- the two share the corner
+	local newer = ns.NewerVersion()
+	win.version:SetText("v" .. ns.VERSION .. (newer and (", " .. string.format(L.STATUS_NEWER, newer)) or ""))
+	local color = newer and C.gold or C.mute
+	win.version:SetTextColor(color[1], color[2], color[3])
 end
 
 local function showTab(key)
@@ -1268,6 +1272,7 @@ ns.On("SHARE_STATUS", function()
 end)
 
 ns.On("PLATES_CHANGED", updateStatus)
+ns.On("VERSION_NEWER", updateStatus)
 ns.On("MOVER_CLOSED", function()
 	if win and not win:IsShown() then
 		ns.Open("settings")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.15
+
+2026-12-14
+
+- Updating with a double click: the file Update-GayList.bat (on the release page, Windows) fetches the newest version and puts it in place of the old one. It finds the game by itself; kept in `Interface\AddOns` it also installs the addon from nothing. After it, `/reload` in the game is enough.
+- The addon says when a newer version is out: clanmates tell each other which version they run, and who has an older one gets one line in the chat at login and a note in the corner of the window, until he updates. An addon cannot download anything by itself: the game gives addons no internet.
+
 ## 1.0.14
 
 2026-12-14
