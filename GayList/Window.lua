@@ -77,9 +77,12 @@ end
 local GROUPS = {
 	all = function() return true end,
 	mine = function(entry) return ns.IsOwn(entry) end,
-	clan = function(entry) return ns.Clan.Holds(entry) end,
+	clan = function(entry) return ns.Clan.Knows(entry) end, -- our own that go to the clan are the clan's too
 	friend = function(entry) return entry.from ~= nil end,
 }
+
+-- In the second choice of the clan: what the clan has from us. No name of a player looks like it.
+local OURS = "@"
 
 -- The second choice, inside a group: how our own got here, which member, which friend.
 local function isOf(entry, whose, who)
@@ -93,6 +96,9 @@ local function isOf(entry, whose, who)
 		end
 		return entry.kills == 0 and entry.assists == 0
 	elseif whose == "clan" then
+		if who == OURS then
+			return ns.Clan.Shares(entry)
+		end
 		for _, holder in ipairs(ns.Clan.Holders(entry) or {}) do
 			if holder.key == who then
 				return true
@@ -144,7 +150,14 @@ local function whoItems()
 		list = { { "", L.WHO_MINE }, { "kill", L.WHO_KILL }, { "gang", L.WHO_GANG }, { "manual", L.WHO_MANUAL } }
 	elseif filter.whose == "clan" then
 		list = { { "", L.WHO_CLAN } }
-		for _, member in ipairs(ns.Clan.Members()) do
+		local members = ns.Clan.Members()
+		for _, member in ipairs(members) do
+			if member.mine and member.count > 0 then
+				list[2] = { OURS, string.format(L.WHO_CLAN_OURS, member.count) } -- one list for the account
+				break
+			end
+		end
+		for _, member in ipairs(members) do
 			if not member.mine and member.count > 0 and #list < 19 then
 				list[#list + 1] = { member.key, member.name .. " (" .. member.count .. ")" }
 			end
@@ -176,30 +189,92 @@ local function sourceText(entry, short)
 	return L.SRC_MANUAL
 end
 
+-- A chip: a small coloured tag after the name, a glyph (or none) and a word or a name.
+local CHIP_PAD, CHIP_GAP = 5, 6 -- from its edge to what is in it, and between two of them
+local CHIP_MIN = 26 -- with less room than this for its words a chip is left out
+
+local function makeChip(row, icon, color, size)
+	local chip = { lead = icon and 12 or 0 }
+	chip.text = Kit.Label(row, size, color)
+	chip.bg = Kit.Solid(row, "ARTWORK", color[1], color[2], color[3], 0.18)
+	chip.bg:SetPoint("TOPLEFT", chip.text, "TOPLEFT", -CHIP_PAD - chip.lead, 3)
+	chip.bg:SetPoint("BOTTOMRIGHT", chip.text, "BOTTOMRIGHT", CHIP_PAD, -3)
+	if icon then
+		chip.icon = Kit.Icon(row, icon, 9, color, "OVERLAY")
+		chip.icon:SetPoint("RIGHT", chip.text, "LEFT", -3, 0)
+	end
+	return chip
+end
+
+-- Shows a chip with these words, its left edge x from the left end of the name, in no more
+-- than room: words too long for it are cut short. No words or no room: the chip is hidden.
+-- Returns where the next chip starts, and the room left for it.
+local function placeChip(row, chip, text, x, room)
+	local width = room - chip.lead - CHIP_PAD * 2
+	local shown = text ~= nil and width >= CHIP_MIN
+	chip.text:SetShown(shown)
+	chip.bg:SetShown(shown)
+	if chip.icon then
+		chip.icon:SetShown(shown)
+	end
+	if not shown then
+		return x, room
+	end
+	chip.text:SetWidth(0) -- as wide as its words
+	chip.text:SetText(text)
+	local natural = chip.text:GetStringWidth()
+	if natural > width then
+		chip.text:SetWidth(width)
+	else
+		width = natural
+	end
+	chip.text:ClearAllPoints()
+	chip.text:SetPoint("LEFT", row.name, "LEFT", x + CHIP_PAD + chip.lead, 0)
+	local taken = width + chip.lead + CHIP_PAD * 2 + CHIP_GAP
+	return x + taken, room - taken
+end
+
 local function bindRow(row, entry)
 	row.entry = entry
 	local r, g, b = ns.ClassColor(entry.class)
 	row.bar:SetVertexColor(r, g, b, entry.class and 1 or 0.25)
 	row.name:SetText(entry.name)
 	row.name:SetTextColor(r, g, b)
-	-- small tags after the name: whose enemy he is when not only ours, and that he is near
-	local x = math.min(row.name:GetStringWidth(), 200) + 12
-	local tag = (ns.Clan.Holds(entry) and L.ROW_TAG_CLAN) or (entry.from and L.ROW_TAG_FRIEND) or nil
-	row.tag:SetShown(tag ~= nil)
-	row.tagBg:SetShown(tag ~= nil)
-	if tag then
-		row.tag:SetText(tag)
-		row.tag:ClearAllPoints()
-		row.tag:SetPoint("LEFT", row.name, "LEFT", x, 0)
-		x = x + row.tag:GetStringWidth() + 16
+
+	-- counters, right to left: killed you (or only was in the gang), then paid back
+	local edge = -10
+	for _, badge in ipairs(row.badges) do
+		local value = entry[badge.field]
+		if value > 0 and not (badge.field == "assists" and entry.kills > 0) then
+			badge.text:SetText(value)
+			badge.text:ClearAllPoints()
+			badge.text:SetPoint("TOPRIGHT", row, "TOPRIGHT", edge, -8)
+			edge = edge - badge.text:GetStringWidth() - 4
+			badge.icon:ClearAllPoints()
+			badge.icon:SetPoint("TOPRIGHT", row, "TOPRIGHT", edge, -8)
+			edge = edge - 13 - 10
+			badge.text:Show()
+			badge.icon:Show()
+		else
+			badge.text:Hide()
+			badge.icon:Hide()
+		end
 	end
+
+	-- chips after the name, in what the counters leave of the line. Whose enemy he is besides
+	-- ours, by name: who of the clan has him (the one he killed most, and how many more), which
+	-- friend's list he came with. Then that he is near, which always has its place.
+	local x = math.min(row.name:GetStringWidth(), 200) + 7
+	local room = INNER + edge - 12 - x
 	local near = ns.IsNear(entry)
-	row.near:SetShown(near)
-	row.nearBg:SetShown(near)
 	if near then
-		row.near:ClearAllPoints()
-		row.near:SetPoint("LEFT", row.name, "LEFT", x, 0)
+		room = room - row.nearWidth
 	end
+	local holders = ns.Clan.Holders(entry)
+	local clanmate = holders and (holders[1].name .. (holders[2] and (" +" .. (#holders - 1)) or "")) or nil
+	x, room = placeChip(row, row.clan, clanmate, x, room)
+	x = placeChip(row, row.friend, entry.from, x, room)
+	placeChip(row, row.near, near and L.ROW_NEAR or nil, x, row.nearWidth + CHIP_GAP)
 
 	local meta = ns.Describe(entry, true)
 	if meta == "" then
@@ -226,26 +301,6 @@ local function bindRow(row, entry)
 	end
 	row.extra:SetTextColor(color[1], color[2], color[3])
 
-	-- counters, right to left: killed you (or only was in the gang), then paid back
-	local x = -10
-	for _, badge in ipairs(row.badges) do
-		local value = entry[badge.field]
-		if value > 0 and not (badge.field == "assists" and entry.kills > 0) then
-			badge.text:SetText(value)
-			badge.text:ClearAllPoints()
-			badge.text:SetPoint("TOPRIGHT", row, "TOPRIGHT", x, -8)
-			x = x - badge.text:GetStringWidth() - 4
-			badge.icon:ClearAllPoints()
-			badge.icon:SetPoint("TOPRIGHT", row, "TOPRIGHT", x, -8)
-			x = x - 13 - 10
-			badge.text:Show()
-			badge.icon:Show()
-		else
-			badge.text:Hide()
-			badge.icon:Hide()
-		end
-	end
-
 	row.when:SetText(near and "" or (entry.lastSeen and string.format(L.ROW_SEEN, ns.Ago(entry.lastSeen)) or ""))
 	row.paint(row.hover)
 end
@@ -263,15 +318,11 @@ local function makeRow(parent)
 	row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 12, -6)
 	row.name:SetWidth(210)
 
-	row.nearBg = Kit.Solid(row, "ARTWORK", C.ok[1], C.ok[2], C.ok[3], 0.16)
-	row.near = Kit.Label(row, 9, C.ok)
-	row.near:SetText(L.ROW_NEAR)
-	row.nearBg:SetPoint("TOPLEFT", row.near, "TOPLEFT", -5, 3)
-	row.nearBg:SetPoint("BOTTOMRIGHT", row.near, "BOTTOMRIGHT", 5, -3)
-	row.tagBg = Kit.Solid(row, "ARTWORK", C.accent[1], C.accent[2], C.accent[3], 0.16)
-	row.tag = Kit.Label(row, 9, C.accent)
-	row.tagBg:SetPoint("TOPLEFT", row.tag, "TOPLEFT", -5, 3)
-	row.tagBg:SetPoint("BOTTOMRIGHT", row.tag, "BOTTOMRIGHT", 5, -3)
+	row.clan = makeChip(row, "shield", C.clan, 10)
+	row.friend = makeChip(row, "users", C.friend, 10)
+	row.near = makeChip(row, nil, C.ok, 9)
+	row.near.text:SetText(L.ROW_NEAR)
+	row.nearWidth = row.near.text:GetStringWidth() + CHIP_PAD * 2 + CHIP_GAP
 
 	row.meta = Kit.Label(row, 11, C.sub)
 	row.meta:SetPoint("TOPLEFT", row, "TOPLEFT", 12, -22)
@@ -1123,8 +1174,12 @@ ns.On("LIST_CHANGED", function()
 end)
 
 ns.On("CLAN_CHANGED", function()
-	if win and win:IsShown() and clanView:IsShown() then
-		clanView.Refresh()
+	if win and win:IsShown() then
+		if clanView:IsShown() then
+			clanView.Refresh()
+		elseif listView:IsShown() then
+			refreshList() -- what the clan has from us shows in the list's counts
+		end
 	end
 end)
 

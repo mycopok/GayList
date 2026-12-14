@@ -167,6 +167,17 @@ function Net.Waiting()
 	return #urgent + #bulk
 end
 
+-- True while a long transfer to that player is still waiting to leave. What is sent to him after
+-- it and has to arrive after it goes the same way.
+function Net.Busy(key)
+	for i = 1, #bulk do
+		if bulk[i].key == key then
+			return true
+		end
+	end
+	return false
+end
+
 -- Receiving -----------------------------------------------------------------------------------
 
 -- fn(text, sender) for every addon whisper that comes in. One listener failing does not

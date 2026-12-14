@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.10
+
+2026-12-14
+
+- Whose enemy a player is shows right after his name on the list: a blue chip with the name of the clanmate who has him (and how many more of the clan do), a lilac chip with the name of the friend whose list he came with.
+- A new enemy of a clan member is on the lists of the others at once: the change itself is sent to everybody who is in the game, nobody has to ask for it. If he stands next to you, the alert comes at the next look around. Changes and removals travel the same way. Members with an older version keep getting everything as before.
+- The news of the clan show who listed whom.
+- The flag over an enemy's nameplate floats smoothly: it moved in small jerks.
+
+## 1.0.9
+
+2026-12-14
+
+Joining a clan: by its code or by the name of a member.
+
+- Every clan has a code. A member opens it with the "Clan code" button and sends it anywhere: a chat, Discord, Telegram. Whoever pastes it into the "Clan" tab joins without a question, as soon as any member of the clan is in the game.
+- Without a code, type the name of anybody who is in the clan: that member gets a question and decides. The game's right-click menu of a player has the line "Ask to join his clan".
+- A request waits: it is kept and asked again by itself until somebody of the clan is in the game. It can be taken back.
+- The one who leads the clan can make a new code. The old codes then no longer let in by themselves.
+
+## 1.0.8
+
+2026-12-14
+
+- The "Clan" filter of the list shows every enemy of the clan, your own included. Before, your own entries were left out of it, so in a clan of one the filter was empty although the clan did have your list.
+- The box next to the filter has a new line "Mine": what the clan has from you.
+
 ## 1.0.7
 
 2026-12-13

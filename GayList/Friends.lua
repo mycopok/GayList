@@ -198,6 +198,11 @@ local function extend(_, root, context)
 			ns.Open("clan")
 			ns.Clan.Invite(name)
 		end))
+	else
+		root:CreateButton(L.MENU_JOIN, ns.Guard("menu", function()
+			ns.Open("clan")
+			ns.Clan.Join(name)
+		end))
 	end
 end
 

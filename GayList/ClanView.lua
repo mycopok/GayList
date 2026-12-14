@@ -61,7 +61,10 @@ local MEMBER_ROW, FEED_ROW = 32, 17
 local MEMBERS_TOP, MEMBERS_H = 178, 156
 local FEED_TOP, FEED_H = 356, 86
 
-local FEED_TEXT = { kill = "CLAN_FEED_KILL", join = "CLAN_FEED_JOIN", left = "CLAN_FEED_LEFT", kicked = "CLAN_FEED_KICKED", made = "CLAN_FEED_MADE" }
+local FEED_TEXT = {
+	kill = "CLAN_FEED_KILL", join = "CLAN_FEED_JOIN", left = "CLAN_FEED_LEFT", kicked = "CLAN_FEED_KICKED", made = "CLAN_FEED_MADE",
+	new = "CLAN_FEED_NEW", news = "CLAN_FEED_NEWS",
+}
 
 local function wrapped(parent, size, color, width)
 	local fs = Kit.Label(parent, size, color)
@@ -89,11 +92,15 @@ function Clan.BuildView(parent, width, height)
 	local view = CreateFrame("Frame", nil, parent)
 	view:SetAllPoints(parent)
 
-	local function setStatus(label, idle)
+	-- The line under a box: what the clan last said, when it belongs there (join: what is said
+	-- about a wish to join goes under the box for joining, everything else under the others).
+	local function setStatus(label, idle, join)
 		local st = Clan.status
-		local color = (st.kind == "ok" and C.ok) or (st.kind == "bad" and C.amber) or (st.kind == "busy" and C.text) or C.sub
+		local ours = st.text ~= nil and (st.about == "join") == (join == true)
+		local kind = ours and st.kind or "idle"
+		local color = (kind == "ok" and C.ok) or (kind == "bad" and C.amber) or (kind == "busy" and C.text) or C.sub
 		label:SetTextColor(color[1], color[2], color[3])
-		label:SetText(st.text or idle)
+		label:SetText(ours and st.text or idle)
 	end
 
 	-- no clan yet: what it is, and a box to make one
@@ -101,7 +108,7 @@ function Clan.BuildView(parent, width, height)
 	none:SetAllPoints(view)
 	view.none = none
 	none.art = Kit.Art(none, "gang", 56)
-	none.art:SetPoint("TOP", none, "TOP", 0, -26)
+	none.art:SetPoint("TOP", none, "TOP", 0, -12)
 	none.title = Kit.Label(none, 16, C.gold)
 	none.title:SetPoint("TOP", none.art, "BOTTOM", 0, -14)
 	none.title:SetJustifyH("CENTER")
@@ -111,24 +118,81 @@ function Clan.BuildView(parent, width, height)
 	none.body:SetJustifyH("CENTER")
 	none.body:SetText(L.CLAN_NONE_BODY)
 	local cap = Kit.Caption(none, L.CLAN_MAKE_CAP)
-	cap:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -214)
+	cap:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -176)
 	none.name = Kit.Input(none, {
 		placeholder = L.CLAN_NAME_HINT, icon = "shield", max = 24, clear = true,
 		onEnter = function(text) Clan.Create(text) end,
 	})
-	none.name:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -230)
+	none.name:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -192)
 	none.name:SetWidth(width - 150 - 6)
 	none.make = Kit.Button(none, {
 		text = L.CLAN_MAKE, style = "primary", w = 150, h = 26,
 		onClick = function() Clan.Create(none.name.GetText()) end,
 	})
-	none.make:SetPoint("TOPRIGHT", none, "TOPRIGHT", 0, -230)
+	none.make:SetPoint("TOPRIGHT", none, "TOPRIGHT", 0, -192)
 	none.status = Kit.Label(none, 12, C.sub)
-	none.status:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -266)
+	none.status:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -226)
 	none.status:SetWidth(width)
-	none.hint = wrapped(none, 11, C.mute, width)
-	none.hint:SetPoint("TOPLEFT", none, "TOPLEFT", 0, -290)
-	none.hint:SetText(L.CLAN_NONE_HINT)
+
+	-- into somebody else's clan: its code, or the name of anybody who is in it. For a character
+	-- that is in no clan, whether the account has one or not.
+	local join = CreateFrame("Frame", nil, view)
+	view.join = join
+	join:SetSize(width, 124)
+	cap = Kit.Caption(join, L.CLAN_JOIN_CAP)
+	cap:SetPoint("TOPLEFT", join, "TOPLEFT", 0, 0)
+	local function ask()
+		if Clan.Join(join.box.GetText()) then
+			join.box:SetText("")
+			join.box:Blur()
+		end
+	end
+	join.box = Kit.Input(join, { placeholder = L.CLAN_JOIN_HINT, icon = "shield", max = 0, clear = true, onEnter = ask })
+	join.box:SetPoint("TOPLEFT", join, "TOPLEFT", 0, -16)
+	join.box:SetWidth(width - 26 - 6 - 26 - 6 - 104 - 6)
+	join.go = Kit.Button(join, { text = L.CLAN_JOIN, style = "primary", w = 104, h = 26, onClick = ask })
+	join.go:SetPoint("TOPRIGHT", join, "TOPRIGHT", 0, -16)
+	join.target = Kit.Button(join, {
+		icon = "crosshair", w = 26, h = 26, iconSize = 14, style = "soft",
+		tip = L.SHARE_TARGET_TIP, tipBody = L.SHARE_TARGET_TIP_BODY, tipAnchor = "ANCHOR_TOP",
+		onClick = function()
+			local name = targetName()
+			if name then
+				join.box:SetText(name)
+			end
+		end,
+	})
+	join.target:SetPoint("RIGHT", join.go, "LEFT", -6, 0)
+	join.friends = ns.Friends.Button(join, function(name) join.box:SetText(name) end)
+	join.friends:SetPoint("RIGHT", join.target, "LEFT", -6, 0)
+	-- a wish that waits: what it is for, and a button to take it back
+	join.wish = Kit.Label(join, 13, C.gold)
+	join.wish:SetPoint("TOPLEFT", join, "TOPLEFT", 0, -22)
+	join.wish:SetWidth(width - 104 - 10)
+	join.cancel = Kit.Button(join, { text = L.CLAN_JOIN_CANCEL, style = "soft", w = 104, h = 26, onClick = function() Clan.Unwish() end })
+	join.cancel:SetPoint("TOPRIGHT", join, "TOPRIGHT", 0, -16)
+	join.status = wrapped(join, 12, C.sub, width)
+	join.status:SetPoint("TOPLEFT", join, "TOPLEFT", 0, -50)
+	join.hint = wrapped(join, 11, C.mute, width)
+	join.hint:SetPoint("TOPLEFT", join, "TOPLEFT", 0, -90)
+	join.hint:SetText(L.CLAN_JOIN_NOTE)
+
+	local function fillJoin(top)
+		join:ClearAllPoints()
+		join:SetPoint("TOPLEFT", view, "TOPLEFT", 0, -top)
+		local wish = Clan.Wish()
+		for _, part in ipairs({ join.box, join.go, join.target, join.friends }) do
+			part:SetShown(wish == nil)
+		end
+		join.wish:SetShown(wish ~= nil)
+		join.cancel:SetShown(wish ~= nil)
+		if wish then
+			join.wish:SetText(wish.name and string.format(L.CLAN_WISH, wish.name) or string.format(L.CLAN_WISH_NAME, wish.door))
+			setStatus(join.status, L.CLAN_ST_WISH_SAVED, true)
+		else
+			setStatus(join.status, L.CLAN_ST_JOIN_IDLE, true)
+		end
+	end
 
 	-- the account is in a clan, this character is not
 	local other = CreateFrame("Frame", nil, view)
@@ -172,6 +236,14 @@ function Clan.BuildView(parent, width, height)
 
 	cap = Kit.Caption(mine, L.CLAN_CALL_CAP)
 	cap:SetPoint("TOPLEFT", mine, "TOPLEFT", 0, -86)
+	-- the other way to bring somebody in: the clan as a code to pass on
+	local showCode
+	mine.code = Kit.Button(mine, {
+		text = L.CLAN_CODE, style = "soft", w = 112, h = 20, size = 11,
+		tip = L.CLAN_CODE, tipBody = L.CLAN_CODE_TIP, tipAnchor = "ANCHOR_TOP",
+		onClick = function() showCode() end,
+	})
+	mine.code:SetPoint("TOPRIGHT", mine, "TOPRIGHT", 0, -77)
 	local function call()
 		if Clan.Invite(mine.name.GetText()) then
 			mine.name:SetText("")
@@ -231,6 +303,29 @@ function Clan.BuildView(parent, width, height)
 			end
 		end)
 		return false
+	end
+
+	-- The window with the code. Who leads can make a new one, which shuts the door of the old.
+	function showCode()
+		local code = Clan.Code()
+		if not code then
+			return
+		end
+		local renew
+		if Clan.Leader() == ns.myKey then
+			renew = {
+				text = L.CLAN_CODE_NEW,
+				onClick = function(button)
+					if armed(button, L.CLAN_CODE_NEW) then
+						disarm(button, L.CLAN_CODE_NEW)
+						if Clan.NewCode() then
+							showCode()
+						end
+					end
+				end,
+			}
+		end
+		ns.Share.ShowOut(L.CLAN_CODE_TITLE, Clan.CodeOpens() and L.CLAN_CODE_HINT or L.CLAN_CODE_HINT_ASK, code, renew)
 	end
 
 	local function memberRow(i)
@@ -369,14 +464,17 @@ function Clan.BuildView(parent, width, height)
 		none:SetShown(c == nil)
 		other:SetShown(c ~= nil and not active)
 		mine:SetShown(active)
+		join:SetShown(not active)
 		if active then
 			fillMine(c)
 		elseif c then
 			other.title:SetText(c.name)
 			other.body:SetText(L.CLAN_OTHER_BODY)
 			setStatus(other.status, "")
+			fillJoin(236)
 		else
 			setStatus(none.status, L.CLAN_ST_NONE)
+			fillJoin(258)
 		end
 	end
 	return view

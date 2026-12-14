@@ -196,6 +196,24 @@ end
 -- Flag above the nameplate ------------------------------------------------------------------------
 
 local markers = {} -- unit -> frame
+local MARKER = 40 -- the side of the flag
+local BOB_RISE, BOB_TIME = 6, 1 -- the flag floats this far up and back down, once in so many seconds
+
+-- The flag floats on a wave worked out for every frame. An animation of the game for so small
+-- and slow a move went in steps: a texture is drawn on whole screen pixels unless told not to,
+-- and a looping move has ends to stop at.
+local function bob(marker, elapsed)
+	marker.wave = (marker.wave + elapsed / BOB_TIME) % 1
+	marker.tex:SetPoint("CENTER", marker, "CENTER", 0, BOB_RISE * (0.5 - 0.5 * math.cos(marker.wave * 2 * math.pi)))
+end
+
+-- The flag is decoration: what goes wrong with it is written down once and stops nothing.
+local function markerFailed(err)
+	if not ns.markerError then
+		ns.markerError = tostring(err)
+		ns.Log("ERROR marker: %s", ns.markerError)
+	end
+end
 
 local function attachMarker(unit, on)
 	local marker = markers[unit]
@@ -214,17 +232,23 @@ local function attachMarker(unit, on)
 	end
 	if not marker then
 		marker = CreateFrame("Frame", nil, UIParent)
-		marker:SetSize(40, 40)
+		marker:SetSize(MARKER, MARKER)
 		marker.tex = marker:CreateTexture(nil, "OVERLAY")
 		marker.tex:SetTexture(ns.MEDIA .. "Tex\\marker.tga")
-		marker.tex:SetAllPoints(marker)
-		local bob = marker.tex:CreateAnimationGroup()
-		local move = bob:CreateAnimation("Translation")
-		move:SetOffset(0, 6)
-		move:SetDuration(0.5)
-		move:SetSmoothing("IN_OUT")
-		bob:SetLooping("BOUNCE")
-		marker.bob = bob
+		marker.tex:SetSize(MARKER, MARKER)
+		marker.tex:SetPoint("CENTER", marker, "CENTER", 0, 0)
+		if marker.tex.SetSnapToPixelGrid then
+			marker.tex:SetSnapToPixelGrid(false) -- between two pixels too: that is what makes the float smooth
+			marker.tex:SetTexelSnappingBias(0)
+		end
+		marker.wave = 0
+		marker:SetScript("OnUpdate", function(_, elapsed)
+			local ok, err = pcall(bob, marker, elapsed)
+			if not ok then
+				marker:SetScript("OnUpdate", nil) -- it stands still from here on
+				markerFailed(err)
+			end
+		end)
 		markers[unit] = marker
 	end
 	if marker.plate ~= plate or not marker:IsShown() then
@@ -233,16 +257,14 @@ local function attachMarker(unit, on)
 		marker:ClearAllPoints()
 		marker:SetPoint("BOTTOM", plate, "TOP", 0, 2)
 		marker:Show()
-		marker.bob:Play()
 	end
 end
 
--- The flag is decoration: a nameplate the client will not let us touch must not stop the scan.
+-- A nameplate the client will not let us touch must not stop the scan.
 local function setMarker(unit, on)
 	local ok, err = pcall(attachMarker, unit, on)
-	if not ok and not ns.markerError then
-		ns.markerError = tostring(err)
-		ns.Log("ERROR marker: %s", ns.markerError)
+	if not ok then
+		markerFailed(err)
 	end
 end
 

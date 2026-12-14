@@ -24,6 +24,8 @@ local C = {
 	off = { 0.630, 0.630, 0.630 },
 	amber = { 1.000, 0.690, 0.250 },
 	danger = { 1.000, 0.380, 0.380 },
+	clan = { 0.450, 0.780, 1.000 }, -- whose enemy he is: somebody of the clan
+	friend = { 0.800, 0.620, 1.000 }, -- whose enemy he is: a friend who gave his list
 	dark = { 0.070, 0.055, 0.020 }, -- text on the gold button
 }
 Kit.C = C
@@ -1128,7 +1130,7 @@ function Kit.FadeOut(f)
 end
 
 -- A question with two answers. One at a time: the next waits until this one is answered.
--- Esc and the cross mean "no"; so does silence for o.timeout seconds.
+-- Esc and the cross mean "no"; so does silence for o.timeout seconds (o.late is true then).
 -- o = { title, body, yes, no, onYes, onNo, timeout }
 
 local ask, asking
@@ -1183,6 +1185,7 @@ function Kit.Ask(o)
 	if o.timeout then
 		C_Timer.After(o.timeout, function()
 			if asking == o then
+				o.late = true -- nobody answered: for those who tell silence from a "no"
 				answer(false)
 			end
 		end)

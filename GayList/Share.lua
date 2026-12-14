@@ -80,18 +80,22 @@ local HEX = "[0-9a-fA-F]"
 local plain, playerName = Net.Plain, Net.Name
 
 -- A text as a code, and back. nil and the key of the text that says what is wrong.
-function Share.Pack(payload)
-	return "!GL" .. FORMAT .. "!" .. checksum(payload) .. encode64(payload)
+-- mark: the letter that says what the code holds, "L" for a list (when left out), "C" for a clan.
+function Share.Pack(payload, mark)
+	return "!G" .. (mark or "L") .. FORMAT .. "!" .. checksum(payload) .. encode64(payload)
 end
 
-function Share.Unpack(code)
+function Share.Unpack(code, mark)
 	if type(code) ~= "string" then
 		return nil, "CODE_BAD"
 	end
 	code = code:gsub("[ \t\r\n]+", "")
-	local version, sum, body = code:match("^!GL([0-9]+)!(" .. HEX:rep(8) .. ")([A-Za-z0-9%-_]+)$")
-	if not version then
+	local kind, version, sum, body = code:match("^!G([A-Z])([0-9]+)!(" .. HEX:rep(8) .. ")([A-Za-z0-9%-_]+)$")
+	if not kind then
 		return nil, "CODE_BAD"
+	end
+	if kind ~= (mark or "L") then
+		return nil, "CODE_OTHER" -- a code of ours, for another box
 	end
 	if tonumber(version) > FORMAT then
 		return nil, "CODE_NEWER"
@@ -692,6 +696,49 @@ local function buildCode()
 		text = L.CODE_CLOSE, style = "soft", w = (CODE_W - CODE_PAD * 2 - 8) / 2, h = 26,
 		onClick = function() Kit.FadeOut(win) end,
 	})
+	win.extra = Kit.Button(win, {
+		text = "", style = "soft", w = (CODE_W - CODE_PAD * 2 - 8) / 2, h = 26,
+		onClick = function()
+			if win.action then
+				win.action.onClick(win.extra)
+			end
+		end,
+	})
+end
+
+local function place(win, y)
+	win:SetHeight(-y + 26 + CODE_PAD)
+	win:ClearAllPoints()
+	win:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
+	Kit.FadeIn(win)
+end
+
+-- A code to copy: it sits in the box, selected for Ctrl+C.
+-- action: { text, onClick(button) } for a second button beside "Close", nil for none.
+function Share.ShowOut(title, hint, code, action)
+	if not codeWin then
+		buildCode()
+	end
+	local win = codeWin
+	win.mode, win.parsed, win.action = "out", nil, action
+	win.title:SetText(title)
+	win.hint:SetText(hint)
+	win.code:SetText(code)
+	win.from:Hide()
+	win.info:Hide()
+	win.add:Hide()
+	local y = -80 - 26 - 14
+	win.done:ClearAllPoints()
+	win.done:SetPoint("TOPRIGHT", win, "TOPRIGHT", -CODE_PAD, y)
+	win.extra:SetShown(action ~= nil)
+	if action then
+		win.extra:SetStyle("soft")
+		win.extra:SetLabel(action.text)
+		win.extra:ClearAllPoints()
+		win.extra:SetPoint("TOPLEFT", win, "TOPLEFT", CODE_PAD, y)
+	end
+	place(win, y)
+	win.code:SelectAll()
 end
 
 -- mode "out": our code, selected for Ctrl+C. mode "in": a place to paste a friend's code.
@@ -699,44 +746,30 @@ function Share.ShowCode(mode)
 	if not codeWin then
 		buildCode()
 	end
+	if mode == "out" then
+		local code, count = Share.Export()
+		Share.ShowOut(L.CODE_OUT_TITLE, string.format(L.CODE_OUT_HINT, ns.Names(count)), code)
+		return
+	end
 	local win = codeWin
-	win.mode, win.parsed = mode, nil
+	win.mode, win.parsed, win.action = mode, nil, nil
 	win.code:SetText("")
 	win.from:SetText("")
 	win.info:SetText("")
-	local y
-	if mode == "out" then
-		local code, count = Share.Export()
-		win.title:SetText(L.CODE_OUT_TITLE)
-		win.hint:SetText(string.format(L.CODE_OUT_HINT, ns.Names(count)))
-		win.code:SetText(code)
-		win.from:Hide()
-		win.info:Hide()
-		win.add:Hide()
-		y = -80 - 26 - 14
-		win.done:ClearAllPoints()
-		win.done:SetPoint("TOPRIGHT", win, "TOPRIGHT", -CODE_PAD, y)
-	else
-		win.title:SetText(L.CODE_IN_TITLE)
-		win.hint:SetText(L.CODE_IN_HINT)
-		win.from:Show()
-		win.info:Show()
-		win.info:SetPoint("TOPLEFT", win, "TOPLEFT", CODE_PAD, -148)
-		win.add:Show()
-		win.add:SetOn(false)
-		y = -148 - 11 - 12
-		win.add:ClearAllPoints()
-		win.add:SetPoint("TOPLEFT", win, "TOPLEFT", CODE_PAD, y)
-		win.done:ClearAllPoints()
-		win.done:SetPoint("TOPRIGHT", win, "TOPRIGHT", -CODE_PAD, y)
-	end
-	win:SetHeight(-y + 26 + CODE_PAD)
-	win:ClearAllPoints()
-	win:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
-	Kit.FadeIn(win)
-	if mode == "out" then
-		win.code:SelectAll()
-	end
+	win.title:SetText(L.CODE_IN_TITLE)
+	win.hint:SetText(L.CODE_IN_HINT)
+	win.from:Show()
+	win.info:Show()
+	win.info:SetPoint("TOPLEFT", win, "TOPLEFT", CODE_PAD, -148)
+	win.add:Show()
+	win.add:SetOn(false)
+	win.extra:Hide()
+	local y = -148 - 11 - 12
+	win.add:ClearAllPoints()
+	win.add:SetPoint("TOPLEFT", win, "TOPLEFT", CODE_PAD, y)
+	win.done:ClearAllPoints()
+	win.done:SetPoint("TOPRIGHT", win, "TOPRIGHT", -CODE_PAD, y)
+	place(win, y)
 end
 
 function Share.CodeWindow()

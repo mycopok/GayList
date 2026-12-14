@@ -23,6 +23,12 @@
 --   CG:clan                    I am leaving the game
 --   CO:clan:at                 you are not one of us (since at)
 --   CX:clan                    I am not in this clan
+--   CJ:clan:id:key             let me into your clan (clan 000000: whichever you are in; key: the
+--                              key of the clan's code, 0 without one)
+--   CQ:clan:id:state:count:name   your wish is here (state w: I am deciding, a: you are in and the
+--                              roster follows), with how many we are and the clan's name
+--   CR:clan:id:why             no (n: no, o: not asking, f: the clan is full, x: I am in no such clan)
+--   CP:clan:at:key             the key of the clan's code, and when it was made
 
 local ADDON, ns = ...
 local L, R, Kit, Net, Share = ns.L, ns.R, ns.Kit, ns.Net, ns.Share
@@ -47,9 +53,14 @@ local WANT_WAIT = 60 -- seconds a list we asked for may take to start coming
 local STALL = 120 -- seconds without a piece before a long text is given up
 local INVITE_FOR = 900 -- seconds a call into the clan stays good
 local ANSWER_WAIT = 180 -- seconds we wait for the answer before saying so
+local KNOCK_WAIT = 30 -- seconds before a wish to join says that nobody of the clan has answered
 local JOIN_WAIT = 150 -- seconds the roster may take after our yes
 local REFUSED_FOR = 60 -- seconds a player who was told "no" is not asked about again
-local PUBLISH_AFTER = 2 -- seconds after a change of the list before the clan hears of it
+local PUBLISH_AFTER = 0.5 -- seconds after a change of the list before the clan hears of it
+local PUSH_PIECES = 3 -- a change of our list that fits in so many messages goes out as it is
+local ANY = "000000" -- in place of a clan's id: whichever clan you are in
+local DOORS_MAX = 5 -- members a code of the clan names
+local WISH_FOR = 7 * 86400 -- seconds a wish to join is asked about
 
 local HEX = "[0-9a-fA-F]"
 local HEX8 = HEX:rep(8)
@@ -57,6 +68,7 @@ local HEX8 = HEX:rep(8)
 local online = {} -- member key -> GetTime() of his last word
 local sentRoster = {} -- member key -> checksum of the roster we sent him last
 local sentDigest = {} -- member key -> checksum of the lists we told him of last
+local has = {} -- member key -> the number of our own list he holds, as far as he has let us know
 local helloAt = {} -- member key -> GetTime() of our last answer to his "I am here"
 local pending = {} -- owner key -> { to, rev, at }: a list we asked for
 local served = {} -- "asker|owner" -> { from, at }: a list we are sending
@@ -70,11 +82,16 @@ local killsAt = {} -- member key -> { GetTime() of his last paybacks }
 local held = {} -- entry -> { { name, key, kills, revenge, note } }: who of the clan has him
 local tags = {} -- tag -> member key
 local publishing = false
+local sentKey = {} -- member key -> the age of the code's key we told him last
+local knock -- { id, at, heard = { door key -> "x" | "gone" }, waiting }: this session's try to get in
+local knockedAt = {} -- key -> GetTime() of the last time that player asked to be let in
+local knockId = {} -- key -> the number of his newest wish: the answer goes to that one
 
-Clan.status = { text = nil, kind = "idle" } -- for the tab; kind: idle, busy, ok, bad
+-- For the tab; kind: idle, busy, ok, bad; about: "join" for what belongs to a wish to join.
+Clan.status = { text = nil, kind = "idle", about = nil }
 
-local function status(kind, text)
-	Clan.status.kind, Clan.status.text = kind, text
+local function status(kind, text, about)
+	Clan.status.kind, Clan.status.text, Clan.status.about = kind, text, about
 	ns.Fire("CLAN_CHANGED")
 end
 
@@ -163,6 +180,9 @@ local function checkSaved()
 	end
 	c.founded = type(c.founded) == "number" and c.founded or 0
 	c.share = c.share ~= false
+	if type(c.key) ~= "string" or not c.key:find("^" .. HEX8 .. "$") or type(c.keyAt) ~= "number" then
+		c.key, c.keyAt = nil, nil
+	end
 	for _, field in ipairs({ "lists", "chars", "hidden", "muted", "feed" }) do
 		c[field] = type(c[field]) == "table" and c[field] or {}
 	end
@@ -195,6 +215,34 @@ local function checkSaved()
 			table.remove(c.feed, i)
 		end
 	end
+end
+
+-- The wish to join as the saved file has it: gone when it is not what it should be or too old.
+local function checkWish()
+	local w = ns.db.clanWish
+	if w == nil then
+		return
+	end
+	local ok = type(w) == "table" and type(w.char) == "string" and type(w.at) == "number" and type(w.doors) == "table"
+		and (w.clan == nil or (type(w.clan) == "string" and w.clan:find("^[0-9a-f]+$") and #w.clan >= 6 and #w.clan <= 16))
+		and (w.key == nil or (type(w.key) == "string" and w.key:find("^" .. HEX8 .. "$")))
+		and (w.name == nil or type(w.name) == "string")
+		and stamp() - w.at < WISH_FOR
+	local doors = {}
+	if ok then
+		for _, raw in pairs(w.doors) do
+			local name = Net.Name(raw)
+			if name and #doors < DOORS_MAX + 6 then
+				doors[#doors + 1] = name
+			end
+		end
+	end
+	if not ok or #doors == 0 then
+		ns.db.clanWish = nil
+		return
+	end
+	w.doors = doors
+	w.name = w.name and plain(w.name, NAME_MAX)
 end
 
 -- The clan's enemies on our list ------------------------------------------------------------------
@@ -308,6 +356,19 @@ function Clan.Note(entry)
 	return nil
 end
 
+-- True when the clan has this player from us: he is on the list this account gives it.
+function Clan.Shares(entry)
+	local c = clan()
+	local owner = c and voice(c)
+	local list = owner and c.lists[owner]
+	return list ~= nil and list.records[entry.key] ~= nil
+end
+
+-- True when he is an enemy of the clan: one of us has him, we or somebody else.
+function Clan.Knows(entry)
+	return held[entry] ~= nil or Clan.Shares(entry)
+end
+
 -- How many players the clan has brought to our list.
 function Clan.Count()
 	local n = 0
@@ -315,6 +376,39 @@ function Clan.Count()
 		n = n + 1
 	end
 	return n
+end
+
+-- Long texts --------------------------------------------------------------------------------------
+
+-- A packed text to a player, in pieces. long: a big transfer, every short message goes first.
+local function sendPacked(c, target, code, long)
+	local id = newID()
+	local total = math.ceil(#code / PIECE)
+	for i = 1, total do
+		Net.Send(target, "CB:" .. c.id .. ":" .. id .. ":" .. i .. ":" .. total .. ":" .. code:sub((i - 1) * PIECE + 1, i * PIECE), long)
+	end
+end
+
+local function sendCode(c, target, payload, long)
+	sendPacked(c, target, Share.Pack(payload), long)
+end
+
+-- A member's list as a text for somebody who has it up to number from.
+local function listText(c, owner, from)
+	local list = c.lists[owner]
+	local whole = from < list.base -- he is too far behind for the changes one by one
+	local lines = { table.concat({ "L", c.members[owner].name, list.rev, whole and 1 or 0, list.base, from }, "\t") }
+	for _, rec in pairs(list.records) do
+		if whole or rec.seq > from then
+			lines[#lines + 1] = "+\t" .. rec.seq .. "\t" .. Share.Line(rec, true) .. "\t" .. rec.revenge
+		end
+	end
+	for key, seq in pairs(list.gone) do
+		if whole or seq > from then
+			lines[#lines + 1] = "-\t" .. seq .. "\t" .. key
+		end
+	end
+	return table.concat(lines, "\n")
 end
 
 -- Our own list for the clan --------------------------------------------------------------------
@@ -353,6 +447,33 @@ local function announce(c, owner)
 	tell(c, "CD:" .. c.id .. ":" .. tag(owner) .. "-" .. c.lists[owner].rev)
 end
 
+-- Our list has a new number: the clan has the change a moment later. A member who held the
+-- number before it is sent the change itself, unasked: one message, and the new enemy is on his
+-- list. Anybody else (we do not know what he holds, or the change is a big one) is told that
+-- there is news and asks for what he lacks.
+local function share(c, owner)
+	local list = c.lists[owner]
+	local before = list.rev - 1
+	local news = "CD:" .. c.id .. ":" .. tag(owner) .. "-" .. list.rev
+	local code -- the change, packed once for everybody
+	for key, m in pairs(c.members) do
+		if m.state == "in" and key ~= ns.myKey and isOnline(key) then
+			local direct = has[key] == before
+			if direct then
+				code = code or Share.Pack(listText(c, owner, before))
+				direct = #code <= PIECE * PUSH_PIECES
+			end
+			if direct then
+				-- behind a list that is still on its way to him, or he could not use it yet
+				sendPacked(c, m.name, code, Net.Busy(key))
+				has[key] = list.rev
+			else
+				Net.Send(m.name, news)
+			end
+		end
+	end
+end
+
 -- Brings the list the clan has of us in line with our own entries, and says so when it changed.
 local function publish()
 	local c = clan()
@@ -381,9 +502,12 @@ local function publish()
 			}
 		end
 	end
-	local rev, changed = list.rev + 1, false
+	local rev, changed, added = list.rev + 1, false, {}
 	for key, rec in pairs(want) do
 		local old = list.records[key]
+		if not old then
+			added[#added + 1] = rec.name
+		end
 		local same = old ~= nil
 		if old then
 			for _, field in ipairs(FIELDS) do
@@ -410,7 +534,10 @@ local function publish()
 	if changed then
 		list.rev = rev
 		prune(list)
-		announce(c, owner)
+		if #added > 0 then
+			feed(c, #added == 1 and "new" or "news", ns.myName, #added == 1 and added[1] or tostring(#added))
+		end
+		share(c, owner)
 		ns.Fire("CLAN_CHANGED")
 	end
 end
@@ -442,16 +569,7 @@ local function publishSoon()
 	end)
 end
 
--- Long texts --------------------------------------------------------------------------------------
-
-local function sendCode(c, target, payload, long)
-	local code = Share.Pack(payload)
-	local id = newID()
-	local total = math.ceil(#code / PIECE)
-	for i = 1, total do
-		Net.Send(target, "CB:" .. c.id .. ":" .. id .. ":" .. i .. ":" .. total .. ":" .. code:sub((i - 1) * PIECE + 1, i * PIECE), long)
-	end
-end
+-- What we hold, in short -------------------------------------------------------------------------
 
 local function rosterSum(c)
 	local lines = {}
@@ -476,7 +594,7 @@ end
 
 -- The roster as a text: the clan's name and age, then a line for every record.
 local function rosterText(c)
-	local lines = { "R\t" .. c.name .. "\t" .. c.founded }
+	local lines = { "R\t" .. c.name .. "\t" .. c.founded .. "\t" .. (c.key or "") .. "\t" .. (c.keyAt or 0) }
 	for _, m in pairs(c.members) do
 		lines[#lines + 1] = m.name .. "\t" .. (m.state == "in" and "i" or "o") .. "\t" .. m.at .. "\t" .. m.joined
 	end
@@ -514,19 +632,7 @@ local function serve(c, asker, owner, from)
 		Net.Send(target, "CE:" .. c.id .. ":" .. tag(owner))
 		return
 	end
-	local whole = from < list.base -- he is too far behind for the changes one by one
-	local lines = { table.concat({ "L", m.name, list.rev, whole and 1 or 0, list.base, from }, "\t") }
-	for _, rec in pairs(list.records) do
-		if whole or rec.seq > from then
-			lines[#lines + 1] = "+\t" .. rec.seq .. "\t" .. Share.Line(rec, true) .. "\t" .. rec.revenge
-		end
-	end
-	for key, seq in pairs(list.gone) do
-		if whole or seq > from then
-			lines[#lines + 1] = "-\t" .. seq .. "\t" .. key
-		end
-	end
-	sendCode(c, target, table.concat(lines, "\n"), true)
+	sendCode(c, target, listText(c, owner, from), true)
 end
 
 -- Asks a member for somebody's list, unless it is on its way already.
@@ -544,7 +650,7 @@ end
 -- Leaving and being left ------------------------------------------------------------------------
 
 local function resetSession()
-	online, sentRoster, sentDigest, helloAt = {}, {}, {}, {}
+	online, sentRoster, sentDigest, helloAt, sentKey, has = {}, {}, {}, {}, {}, {}
 	pending, served, incoming, invites = {}, {}, {}, {}
 end
 
@@ -569,7 +675,7 @@ end
 local function memberOut(c, key)
 	c.lists[key] = nil
 	c.muted[key] = nil
-	online[key], sentRoster[key], sentDigest[key] = nil, nil, nil
+	online[key], sentRoster[key], sentDigest[key], has[key] = nil, nil, nil, nil
 	for owner, p in pairs(pending) do
 		if p.to == key or owner == key then
 			pending[owner] = nil
@@ -628,6 +734,37 @@ local function merge(c, lines)
 	return changed, Share.Sum(table.concat(theirs, "\n")), new
 end
 
+-- The key of the clan's code ---------------------------------------------------------------------
+-- Who shows the key of the clan's code is let in without a question. Every member knows it: it
+-- comes with the roster, and members tell it to each other. The one made last is the key.
+
+local function newKey(c)
+	c.key = string.format("%04x%04x", math.random(0, 0xffff), math.random(0, 0xffff))
+	c.keyAt = math.max(stamp(), (c.keyAt or 0) + 1)
+end
+
+-- The key as somebody else of the clan has it.
+local function takeKey(c, key, at)
+	at = tonumber(at)
+	if type(key) ~= "string" or not key:find("^" .. HEX8 .. "$") or not at or at < 1 or at > stamp() + 600 then
+		return
+	end
+	key, at = key:lower(), math.floor(at)
+	local have = c.keyAt or 0
+	if at > have or (at == have and key > (c.key or "")) then
+		c.key, c.keyAt = key, at
+		ns.Fire("CLAN_CHANGED")
+	end
+end
+
+-- Tells a member the key, once for every key.
+local function passKey(c, key)
+	if c.key and sentKey[key] ~= c.keyAt then
+		sentKey[key] = c.keyAt
+		Net.Send(c.members[key].name, "CP:" .. c.id .. ":" .. c.keyAt .. ":" .. c.key)
+	end
+end
+
 local function greet(c, key)
 	sentRoster[key], sentDigest[key] = nil, nil
 	Net.Send(c.members[key].name, hello(c, 1))
@@ -635,12 +772,14 @@ end
 
 -- This character has just become one of the clan.
 local function joined(c)
-	joining = nil
+	joining, knock = nil, nil
+	ns.db.clanWish = nil
 	c.chars[ns.myKey] = true
 	ns.Print(string.format(L.CLAN_JOINED, c.name))
 	ns.Log("clan: joined %s", c.id)
 	feed(c, "join", ns.myName)
 	publish()
+	status("ok", ns.UpperFirst(string.format(L.CLAN_JOINED, c.name)))
 end
 
 local function onRoster(senderKey, clanID, lines)
@@ -672,6 +811,7 @@ local function onRoster(senderKey, clanID, lines)
 		end
 		ns.db.clan = c
 	end
+	takeKey(c, lines[1][4], lines[1][5])
 	retag(c)
 	if wasIn and not me(c) then
 		iAmOut(c, L.CLAN_KICKED)
@@ -728,7 +868,10 @@ local function onList(c, senderKey, lines)
 		return
 	end
 	if not whole and from > (list and list.rev or 0) then
-		return -- changes after a number we are not at (any more): the next question brings the right ones
+		-- changes after a number we are not at: something sent to us before them was lost. We ask
+		-- for everything we lack, now.
+		want(c, owner, senderKey, rev)
+		return
 	end
 	if whole or not list then
 		list = newList()
@@ -773,6 +916,10 @@ local function onList(c, senderKey, lines)
 	prune(list)
 	ns.Log("clan: list of %s at %d, %d entries", ownerName, rev, count)
 	local fresh = reconcile()
+	if #fresh > 0 then
+		feed(c, #fresh == 1 and "new" or "news", c.members[owner].name, #fresh == 1 and fresh[1] or tostring(#fresh))
+		ns.Fire("CLAN_CHANGED")
+	end
 	if #fresh > 0 and ns.opt.clanNew and not c.muted[owner] then
 		if #fresh == 1 then
 			ns.Print(string.format(L.CLAN_NEW_ONE, c.members[owner].name, fresh[1]))
@@ -902,6 +1049,25 @@ local function onInvite(sender, name, key, clanID, rest)
 	end
 end
 
+-- Makes a player one of the clan: his record, the roster to him and to everybody in the game.
+local function letIn(c, key, name)
+	if not isIn(c, key) then
+		local t = stamp()
+		local old = c.members[key]
+		if old and old.at >= t then
+			t = old.at + 1 -- the newer record wins: ours has to be the newer one
+		end
+		c.members[key] = { name = name, state = "in", at = t, joined = t }
+		memberOut(c, key) -- whatever was held of him before he left
+		feed(c, "join", name)
+		retag(c)
+	end
+	online[key] = GetTime()
+	pushRoster(c, key, true)
+	spread(c)
+	reconcile()
+end
+
 -- The answer of a player we called.
 local function onAnswer(c, key, name, kind, rest)
 	local id, why = rest:match("^(" .. HEX .. "+):?([a-z]?)$")
@@ -926,23 +1092,9 @@ local function onAnswer(c, key, name, kind, rest)
 		status("bad", string.format(L.CLAN_ST_FULL, MEMBERS_MAX))
 		return
 	end
-	if not isIn(c, key) then
-		local t = stamp()
-		local old = c.members[key]
-		if old and old.at >= t then
-			t = old.at + 1 -- the newer record wins: ours has to be the newer one
-		end
-		c.members[key] = { name = name, state = "in", at = t, joined = t }
-		memberOut(c, key) -- whatever was held of him before he left
-		feed(c, "join", name)
-		retag(c)
-	end
-	online[key] = GetTime()
-	pushRoster(c, key, true)
-	spread(c)
+	letIn(c, key, name)
 	ns.Print(string.format(L.CLAN_CAME, name))
 	status("ok", string.format(L.CLAN_ST_CAME, name))
-	reconcile()
 end
 
 -- Words of the members ------------------------------------------------------------------------------
@@ -953,7 +1105,8 @@ local function onHello(c, key, m, rest)
 		return
 	end
 	if answer == "1" then
-		sentRoster[key], sentDigest[key] = nil, nil -- he has just come in: what he was told before does not count
+		-- he has just come in: what he was told before does not count
+		sentRoster[key], sentDigest[key], sentKey[key], has[key] = nil, nil, nil, nil
 		if not helloAt[key] or GetTime() - helloAt[key] > 5 then
 			helloAt[key] = GetTime()
 			Net.Send(m.name, hello(c, 0))
@@ -963,12 +1116,17 @@ local function onHello(c, key, m, rest)
 		pushRoster(c, key)
 	end
 	local sum, pairs_ = listsSum(c)
-	if lists:lower() ~= sum and sentDigest[key] ~= sum then
+	if lists:lower() == sum then
+		-- he holds every list at the number we do, our own among them
+		local own = c.lists[voice(c)]
+		has[key] = own and own.rev or 0
+	elseif sentDigest[key] ~= sum then
 		sentDigest[key] = sum
 		for i = 1, #pairs_, 14 do
 			Net.Send(m.name, "CD:" .. c.id .. ":" .. table.concat(pairs_, ".", i, math.min(i + 13, #pairs_)))
 		end
 	end
+	passKey(c, key)
 end
 
 -- Everything our list holds goes out again under a number above the one somebody else has of it:
@@ -983,6 +1141,7 @@ local function restamp(c, owner, rev)
 	for _, rec in pairs(list.records) do
 		rec.seq = rev
 	end
+	has = {} -- nobody holds this one yet
 	ns.Log("clan: our list starts again at %d", rev)
 	announce(c, owner)
 end
@@ -1024,6 +1183,9 @@ local function onWant(c, key, rest)
 	end
 	served[slot] = { from = from, at = GetTime() }
 	serve(c, key, owner, from)
+	if owner == voice(c) and c.lists[owner] then
+		has[key] = c.lists[owner].rev -- our own list: he will hold it as it is now
+	end
 end
 
 local function colored(entry, name)
@@ -1077,7 +1239,232 @@ local function tellOut(target, key, text)
 	Net.Send(target, text)
 end
 
-local QUIET = { X = true, O = true, Y = true, N = true, G = true } -- words that never get "not one of us" back
+-- Asking to be let in ---------------------------------------------------------------------------
+-- A player who is in no clan asks a member to let him in: with the clan's code (it names the
+-- clan, the key that lets in without a question and a few members to ask) or with nothing but
+-- the name of somebody who is a member (that member is asked and decides). The wish is kept in
+-- the saved file and asked again whenever we come into the game and every few minutes after,
+-- until somebody of the clan is there.
+
+-- The wish of this character: { char, clan, key, name, code, doors = { names }, at }, or nil.
+local function wish()
+	local w = ns.db and ns.db.clanWish
+	return w ~= nil and w.char == ns.myKey and w or nil
+end
+
+local function endWish(kind, text)
+	ns.db.clanWish = nil
+	knock = nil
+	status(kind, text, "join")
+end
+
+-- What the tab says while nobody of the clan has answered.
+local function waitingLine(w)
+	return w.code and L.CLAN_ST_WISH_LATER or string.format(L.CLAN_ST_WISH_LATER_NAME, w.doors[1])
+end
+
+-- Asks every member the wish names. Who is not in the game says nothing: the next try is his.
+local function knockNow()
+	local w = wish()
+	if not w or me(clan()) or joining or Net.Restricted() then
+		return
+	end
+	if stamp() - w.at >= WISH_FOR then
+		endWish("idle", nil)
+		return
+	end
+	local try = { id = newID(), at = GetTime(), heard = {} }
+	knock = try
+	for _, name in ipairs(w.doors) do
+		Net.Send(name, "CJ:" .. (w.clan or ANY) .. ":" .. try.id .. ":" .. (w.key or "0"))
+	end
+	status("busy", w.name and string.format(L.CLAN_ST_WISH_SENT, w.name) or string.format(L.CLAN_ST_WISH_SENT_NAME, w.doors[1]), "join")
+	ns.After(KNOCK_WAIT, "clan", function()
+		if knock == try and not try.waiting and not joining and wish() == w then
+			status("idle", waitingLine(w), "join")
+		end
+	end)
+end
+
+-- A member we asked says no. why: n, o, f, or x (he is in no such clan: nothing to ask him again).
+local function onRefused(w, key, name, why)
+	if why == "x" then
+		for i = #w.doors, 1, -1 do
+			if ns.Key(w.doors[i]) == key then
+				table.remove(w.doors, i)
+			end
+		end
+		if knock.waiting == key then
+			knock.waiting = nil
+		end
+		if #w.doors == 0 then
+			endWish("bad", w.code and L.CLAN_ST_WISH_OLD or string.format(L.CLAN_ST_WISH_NOCLAN, name))
+		end
+		return
+	end
+	endWish("bad", (why == "f" and L.CLAN_ST_WISH_FULL) or (why == "o" and string.format(L.CLAN_ST_NOT_ASKING, name))
+		or string.format(L.CLAN_ST_WISH_NO, name))
+end
+
+-- A word about our wish from a member we asked. False when the word is not about it.
+local function onKnockAnswer(kind, key, name, clanID, rest)
+	local w = wish()
+	if not (w and knock) then
+		return false
+	end
+	local door = false
+	for _, other in ipairs(w.doors) do
+		door = door or ns.Key(other) == key
+	end
+	if not door then
+		return false
+	end
+	if kind == "X" then
+		-- "I am in no such clan": a player without a clan, or an addon that does not know the question
+		if clanID ~= (w.clan or ANY) then
+			return false
+		end
+		onRefused(w, key, name, "x")
+		return true
+	end
+	if kind == "R" then
+		local id, why = rest:match("^(" .. HEX .. "+):([a-z])$")
+		if id and id:lower() == knock.id then
+			onRefused(w, key, name, why)
+		end
+		return true
+	end
+	local id, state, count, name64 = rest:match("^(" .. HEX .. "+):([aw]):([0-9]+):([A-Za-z0-9%-_]+)$")
+	local raw = name64 and Share.Decode(name64)
+	local clanName = raw and plain(raw, NAME_MAX)
+	if not id or id:lower() ~= knock.id or not clanName or clanID == ANY or (w.clan and w.clan ~= clanID) then
+		return true
+	end
+	local c = clan()
+	if c and c.id ~= clanID then
+		endWish("bad", L.CLAN_ST_HAVE_OTHER) -- another character of ours is in another clan
+		return true
+	end
+	w.clan, w.name = clanID, clanName
+	if state == "w" then
+		knock.waiting = key
+		status("busy", string.format(L.CLAN_ST_WISH_WAIT, name, clanName), "join")
+		return true
+	end
+	local wait = { id = clanID, from = key, name = clanName, at = GetTime() }
+	joining = wait
+	status("busy", string.format(L.CLAN_ST_JOINING, clanName), "join")
+	ns.After(JOIN_WAIT, "clan", function()
+		if joining == wait then
+			joining = nil -- the roster did not come: the next try asks for it again
+			if wish() == w then
+				status("idle", waitingLine(w), "join")
+			end
+		end
+	end)
+	return true
+end
+
+-- A player asks to be let into our clan. With the key of its code he is in at once; without it
+-- the member he asked decides.
+local function onKnock(sender, name, key, clanID, rest)
+	local id, pass = rest:match("^(" .. HEX .. "+):(" .. HEX .. "*)$")
+	local t = GetTime()
+	if not id or #id > 8 or #pass > 8 then
+		return
+	end
+	knockId[key] = id:lower() -- he may ask again while the question is open: the answer is for his newest wish
+	if knockedAt[key] and t - knockedAt[key] < 3 then
+		return
+	end
+	knockedAt[key] = t
+	local c = clan()
+	local function no(why)
+		Net.Send(sender, "CR:" .. clanID .. ":" .. knockId[key] .. ":" .. why)
+	end
+	if not (c and me(c)) or (clanID ~= ANY and clanID ~= c.id) then
+		no("x")
+		return
+	end
+	local function inside(now)
+		local n = 0
+		for _, m in pairs(now.members) do
+			if m.state == "in" then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	local function here(state)
+		Net.Send(sender, "CQ:" .. c.id .. ":" .. knockId[key] .. ":" .. state .. ":" .. inside(c) .. ":" .. Share.Encode(c.name))
+	end
+	if isIn(c, key) then
+		-- one of us already: our yes never reached him, or his saved file is gone
+		here("a")
+		online[key] = t
+		pushRoster(c, key, true)
+		return
+	end
+	if inside(c) >= MEMBERS_MAX then
+		no("f")
+		return
+	end
+	if c.key and pass:lower() == c.key then
+		here("a")
+		letIn(c, key, name)
+		ns.Log("clan: %s came in with the code", name)
+		ns.Print(string.format(L.CLAN_CAME_CODE, name))
+		status("ok", string.format(L.CLAN_ST_CAME, name))
+		return
+	end
+	if not ns.opt.share then
+		no("o")
+		return
+	end
+	if refusedAt[key] and t - refusedAt[key] < REFUSED_FOR then
+		no("n")
+		return
+	end
+	here("w")
+	if prompting[key] then
+		return
+	end
+	prompting[key] = true
+	local question
+	question = {
+		title = L.CLAN_KNOCK_TITLE,
+		body = string.format(L.CLAN_KNOCK, name, c.name),
+		yes = L.CLAN_KNOCK_YES, no = L.PROMPT_NO, timeout = ANSWER_WAIT - 30,
+		onYes = function()
+			prompting[key] = nil
+			local now = clan()
+			if not (now and now.id == c.id and me(now)) then
+				return
+			end
+			if not isIn(now, key) and inside(now) >= MEMBERS_MAX then
+				no("f")
+				status("bad", string.format(L.CLAN_ST_FULL, MEMBERS_MAX))
+				return
+			end
+			here("a")
+			letIn(now, key, name)
+			ns.Print(string.format(L.CLAN_CAME, name))
+			status("ok", string.format(L.CLAN_ST_CAME, name))
+		end,
+		onNo = function()
+			prompting[key] = nil
+			if question.late then
+				return -- nobody at the keyboard is not a "no": he asks again later
+			end
+			refusedAt[key] = GetTime()
+			no("n")
+		end,
+	}
+	Kit.Ask(question)
+end
+
+-- words that never get "not one of us" back
+local QUIET = { X = true, O = true, Y = true, N = true, G = true, J = true, Q = true, R = true, P = true }
 
 local function onMessage(text, sender)
 	local kind, clanID, rest = text:match("^C([A-Z]):(" .. HEX .. "+):?(.*)$")
@@ -1094,6 +1481,13 @@ local function onMessage(text, sender)
 		onInvite(sender, name, key, clanID, rest)
 		return
 	end
+	if kind == "J" then
+		onKnock(sender, name, key, clanID, rest)
+		return
+	end
+	if (kind == "Q" or kind == "R" or kind == "X") and onKnockAnswer(kind, key, name, clanID, rest) then
+		return
+	end
 	local c = clan()
 	if not (c and c.id == clanID and me(c)) then
 		if joining and joining.id == clanID then
@@ -1101,7 +1495,16 @@ local function onMessage(text, sender)
 				onPiece(key, clanID, rest) -- the roster we are waiting for
 			end
 		elseif not QUIET[kind] then
-			tellOut(sender, key, "CX:" .. clanID)
+			local w = wish()
+			if w and w.clan == clanID then
+				-- the clan we asked for talks to us as to one of its own: somebody let us in while
+				-- we were away. No "I am not one of you": we ask for the roster instead.
+				if not knock or GetTime() - knock.at > 60 then
+					knockNow()
+				end
+			else
+				tellOut(sender, key, "CX:" .. clanID)
+			end
 		end
 		return
 	end
@@ -1120,6 +1523,7 @@ local function onMessage(text, sender)
 		return
 	end
 	if kind == "G" then
+		has[key] = nil
 		if online[key] then
 			online[key] = nil
 			ns.Fire("CLAN_CHANGED")
@@ -1149,6 +1553,11 @@ local function onMessage(text, sender)
 		onPiece(key, clanID, rest)
 	elseif kind == "K" then
 		onKill(c, key, m, rest)
+	elseif kind == "P" then
+		local at, pass = rest:match("^([0-9]+):(" .. HEX8 .. ")$")
+		if at then
+			takeKey(c, pass, at)
+		end
 	elseif kind == "O" then
 		local at = tonumber(rest)
 		local mine = c.members[ns.myKey]
@@ -1254,7 +1663,9 @@ function Clan.Create(name)
 		members = { [ns.myKey] = { name = ns.myName, state = "in", at = t, joined = t } },
 		lists = {}, chars = { [ns.myKey] = true }, hidden = {}, muted = {}, feed = {},
 	}
+	newKey(c)
 	ns.db.clan = c
+	ns.db.clanWish, knock = nil, nil
 	resetSession()
 	retag(c)
 	feed(c, "made", ns.myName)
@@ -1302,6 +1713,138 @@ function Clan.Invite(name)
 		return true
 	end
 	return nil
+end
+
+-- The clan as a code to pass on: its id, the key that lets in without a question, its name and
+-- a few members to ask, this character first and then those who are in the longest.
+-- nil when this character is not a member.
+function Clan.Code()
+	local c = clan()
+	if not me(c) then
+		return nil
+	end
+	local rest = {}
+	for key, m in pairs(c.members) do
+		if m.state == "in" and key ~= ns.myKey then
+			rest[#rest + 1] = { key = key, m = m }
+		end
+	end
+	table.sort(rest, function(a, b)
+		if a.m.joined ~= b.m.joined then
+			return a.m.joined < b.m.joined
+		end
+		return a.key < b.key
+	end)
+	local doors = { ns.myName }
+	for i = 1, math.min(#rest, DOORS_MAX - 1) do
+		doors[#doors + 1] = rest[i].m.name
+	end
+	return Share.Pack("C\t" .. c.id .. "\t" .. (c.key or "0") .. "\t" .. c.name .. "\n" .. table.concat(doors, "\n"), "C")
+end
+
+-- True when the code lets in without a question (this member knows the key).
+function Clan.CodeOpens()
+	local c = clan()
+	return c ~= nil and c.key ~= nil
+end
+
+-- A new key: the codes given out before no longer let in by themselves. Only the one who leads.
+function Clan.NewCode()
+	local c = clan()
+	if not me(c) or eldest(c) ~= ns.myKey then
+		return nil
+	end
+	newKey(c)
+	for key, m in pairs(c.members) do
+		if m.state == "in" and key ~= ns.myKey and isOnline(key) then
+			passKey(c, key)
+		end
+	end
+	ns.Log("clan: a new key for the code")
+	status("ok", L.CLAN_ST_NEWCODE)
+	return true
+end
+
+-- What this character has asked for: nil, or { name = the clan's name when it is known,
+-- door = the first member that is asked, waiting = true while a member is deciding }.
+function Clan.Wish()
+	local w = wish()
+	return w and { name = w.name, door = w.doors[1], waiting = knock ~= nil and knock.waiting ~= nil } or nil
+end
+
+-- Asks to be let into a clan. text: the clan's code, or the name of a player who is a member.
+-- True when the wish is on its way; nil when there is nothing to ask (the tab says why).
+function Clan.Join(text)
+	local c = clan()
+	if me(c) or not ns.myKey then
+		return nil
+	end
+	local function bad(line)
+		status("bad", line, "join")
+		return nil
+	end
+	text = type(text) == "string" and ns.Trim(text) or ""
+	local w
+	if text == "" then
+		return bad(L.CLAN_ST_WISH_EMPTY)
+	elseif text:find("^!G") then
+		local payload, why = Share.Unpack(text, "C")
+		if not payload then
+			return bad((why == "CODE_OTHER" and L.CLAN_ST_CODE_LIST) or (why == "CODE_NEWER" and L.CODE_NEWER) or L.CLAN_ST_CODE_BAD)
+		end
+		local lines = {}
+		for line in (payload .. "\n"):gmatch("(.-)\n") do
+			lines[#lines + 1] = Share.Fields(line)
+			if #lines > DOORS_MAX + 6 then
+				break
+			end
+		end
+		local head = lines[1]
+		local id = head[1] == "C" and type(head[2]) == "string" and head[2]:lower() or ""
+		local name = plain(head[4], NAME_MAX)
+		if not id:find("^[0-9a-f]+$") or #id < 6 or #id > 16 or id == ANY or not name then
+			return bad(L.CLAN_ST_CODE_BAD)
+		end
+		local doors, known = {}, {}
+		for i = 2, #lines do
+			local door = Net.Name(lines[i][1])
+			local doorKey = door and ns.Key(door)
+			if doorKey and doorKey ~= ns.myKey and not known[doorKey] and #doors < DOORS_MAX then
+				known[doorKey] = true
+				doors[#doors + 1] = door
+			end
+		end
+		if #doors == 0 then
+			return bad(L.CLAN_ST_CODE_NOBODY)
+		elseif c and c.id ~= id then
+			return bad(L.CLAN_ST_HAVE_OTHER)
+		end
+		local key = type(head[3]) == "string" and head[3]:find("^" .. HEX8 .. "$") and head[3]:lower() or nil
+		w = { clan = id, key = key, name = name, code = true, doors = doors }
+	else
+		local name = ns.CleanName(text)
+		if not name then
+			return bad(L.CLAN_ST_WISH_BAD)
+		elseif ns.Key(name) == ns.myKey then
+			return bad(L.SHARE_ST_SELF)
+		end
+		w = { doors = { name } }
+	end
+	if Net.Restricted() then
+		return bad(L.CLAN_ST_RESTRICTED)
+	end
+	w.char, w.at = ns.myKey, stamp()
+	ns.db.clanWish = w
+	ns.Log("clan: asking to be let in, %s", w.code and "with a code" or "by a name")
+	knockNow()
+	return true
+end
+
+-- Takes the wish to join back.
+function Clan.Unwish()
+	if wish() then
+		endWish("idle", nil)
+	end
 end
 
 -- Puts a member out. Only the one who leads can.
@@ -1363,6 +1906,15 @@ end
 -- For /gay debug: nil without a clan.
 function Clan.Line()
 	local c = clan()
+	if not c or not me(c) then
+		local w = wish()
+		if w then
+			return string.format("clan: asking to be let in (%s, %d to ask, %s); messages sent %d, refused %d, waiting %d",
+				w.code and "with a code" or "by a name", #w.doors,
+				(joining and "the roster is coming") or (knock and (knock.waiting and "a member is deciding" or "asked this session")) or "not asked yet",
+				Net.sent, Net.refused, Net.Waiting())
+		end
+	end
 	if not c then
 		return nil
 	end
@@ -1386,6 +1938,7 @@ end
 
 ns.On("READY", function()
 	checkSaved()
+	checkWish()
 	local c = clan()
 	if c then
 		retag(c)
@@ -1420,6 +1973,10 @@ local function beat()
 		end
 	end
 	if not me(c) then
+		-- a wish to join: asked again, unless a member is deciding about it right now
+		if wish() and not joining and not (knock and knock.waiting and t - knock.at < ANSWER_WAIT) then
+			knockNow()
+		end
 		return
 	end
 	local line = hello(c, 0)
@@ -1452,12 +2009,18 @@ ns.On("LOGIN", function()
 		end
 		if not voice(c) then
 			ns.db.clan = nil -- no character of the account is a member any more
+		elseif me(c) then
+			ns.db.clanWish = nil
+			if not c.key and eldest(c) == ns.myKey then
+				newKey(c) -- a clan made before its code had a key
+			end
 		end
 		reconcile()
 	end
 	ns.After(HELLO_AFTER, "clan", function()
 		publish()
 		helloAll()
+		knockNow()
 	end)
 	C_Timer.NewTicker(BEAT, ns.Guard("clan", beat))
 end)
@@ -1485,7 +2048,7 @@ end)
 
 ns.On("PLAYER_GONE", function(key, name)
 	local changed = online[key] ~= nil
-	online[key], sentRoster[key], sentDigest[key] = nil, nil, nil
+	online[key], sentRoster[key], sentDigest[key], has[key] = nil, nil, nil, nil
 	for owner, p in pairs(pending) do
 		if p.to == key then
 			pending[owner] = nil
@@ -1497,6 +2060,26 @@ ns.On("PLAYER_GONE", function(key, name)
 		status("bad", string.format(L.SHARE_ST_OFFLINE, invite.name))
 	elseif changed then
 		ns.Fire("CLAN_CHANGED")
+	end
+	-- a member we asked to let us in is not in the game: when none of them is, the tab says so
+	local w = wish()
+	if w and knock and not joining then
+		local left = 0
+		for _, door in ipairs(w.doors) do
+			local doorKey = ns.Key(door)
+			if doorKey == key then
+				knock.heard[doorKey] = "gone"
+				if knock.waiting == key then
+					knock.waiting = nil
+				end
+			end
+			if not knock.heard[doorKey] then
+				left = left + 1
+			end
+		end
+		if left == 0 and not knock.waiting then
+			status("idle", waitingLine(w), "join")
+		end
 	end
 end)
 

@@ -95,7 +95,7 @@ A short introduction on the first login shows the rest.
 
 - Send your list to a friend who has the addon, right in the game, or ask for theirs.
 - Or pass it as a text code through Discord or any other chat.
-- Enemies of your friends alert you too, and one click removes a friend's list again.
+- Enemies of your friends alert you too, each marked on the list with the name of the friend he came from, and one click removes a friend's list again.
 - Nobody can push a list on you: every request asks first.
 
 <p align="center">
@@ -105,7 +105,8 @@ A short introduction on the first login shows the rest.
 ### 🛡️ Clans
 
 - Make a clan inside the addon and call your friends into it. It has nothing to do with the guilds of the game.
-- The enemies of every member show up on everyone's list, with whose enemy it is. New entries travel by themselves while you are in the game together.
+- Or hand out the clan's code: whoever pastes it into the Clan tab is in without a question, as soon as any member of the clan is in the game. Without a code, the name of any member is enough: that member decides.
+- The enemies of every member show up on everyone's list, with a chip that names whose enemy it is. A new entry is on the lists of the others at once while you are in the game together.
 - A clanmate kills an enemy of yours: you get a notice with a sound.
 - Filter the list by your own enemies, the clan's or your friends', and set how loud the alert is for each kind.
 - Pick players from the friends list of the game, or right-click a player and use the Gay List lines of the menu.
