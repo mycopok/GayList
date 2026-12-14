@@ -232,8 +232,21 @@ local function callName(c, key)
 	return name
 end
 
+-- A member's list. records: his own enemies, each with how often he paid that one back. paid:
+-- his paybacks of players who are not his own enemies but somebody else's of the clan,
+-- { seq, name, n }: the count alone. So the clan knows who paid whom back and how often,
+-- whoever was in the game when it happened. A player is in records or in paid, never in both.
+-- full: this copy holds the paybacks as its owner has them. A copy that came from, or through,
+-- an addon before 1.0.16 lacks them: see isFull().
 local function newList()
-	return { rev = 0, base = 0, records = {}, gone = {} }
+	return { rev = 0, base = 0, records = {}, gone = {}, paid = {} }
+end
+
+-- Our own list is always whole. A copy of another member's is, once a text of a full copy has
+-- brought all of it; until then we hold it "thin", say so in the sum of our lists (so nobody
+-- with a full copy takes us for level with him), and ask the first full copy we hear of.
+local function isFull(c, key, list)
+	return c.chars[key] ~= nil or list.full == true
 end
 
 local function feed(c, kind, who, whom)
@@ -286,6 +299,14 @@ local function checkSaved()
 				else
 					rec.kills = type(rec.kills) == "number" and rec.kills or 0
 					rec.revenge = type(rec.revenge) == "number" and rec.revenge or 0
+				end
+			end
+			list.paid = type(list.paid) == "table" and list.paid or {} -- lists saved before 1.0.16 have none
+			list.full = list.full == true or nil
+			for playerKey, rec in pairs(list.paid) do
+				if type(rec) ~= "table" or type(rec.name) ~= "string" or type(rec.seq) ~= "number" or type(rec.n) ~= "number"
+					or rec.n < 1 or list.records[playerKey] then
+					list.paid[playerKey] = nil
 				end
 			end
 		end
@@ -498,7 +519,9 @@ end
 local function listText(c, owner, from)
 	local list = c.lists[owner]
 	local whole = from < list.base -- he is too far behind for the changes one by one
-	local lines = { table.concat({ "L", c.members[owner].name, list.rev, whole and 1 or 0, list.base, from }, "\t") }
+	-- "P": the paybacks are in this text. An addon before 1.0.16 does not read that far.
+	local lines = { table.concat({ "L", c.members[owner].name, list.rev, whole and 1 or 0, list.base, from,
+		isFull(c, owner, list) and "P" or "" }, "\t") }
 	for _, rec in pairs(list.records) do
 		if whole or rec.seq > from then
 			lines[#lines + 1] = "+\t" .. rec.seq .. "\t" .. Share.Line(rec, true) .. "\t" .. rec.revenge
@@ -507,6 +530,12 @@ local function listText(c, owner, from)
 	for key, seq in pairs(list.gone) do
 		if whole or seq > from then
 			lines[#lines + 1] = "-\t" .. seq .. "\t" .. key
+		end
+	end
+	-- lines an addon before 1.0.16 does not know and passes by; the last ones of the text
+	for _, rec in pairs(list.paid) do
+		if whole or rec.seq > from then
+			lines[#lines + 1] = "*\t" .. rec.seq .. "\t" .. rec.name .. "\t" .. rec.n
 		end
 	end
 	return table.concat(lines, "\n")
@@ -603,6 +632,14 @@ local function publish()
 			}
 		end
 	end
+	-- our paybacks of players who are on our list only because somebody else of the clan has
+	-- them: the clan knows these players already, so the count may be told whatever we share
+	local paid = {}
+	for key, entry in pairs(ns.db.players) do
+		if not want[key] and held[entry] and (entry.revenge or 0) > 0 then
+			paid[key] = { name = plain(entry.name, 48), n = math.min(entry.revenge, 9999) }
+		end
+	end
 	local rev, changed, added = list.rev + 1, false, {}
 	for key, rec in pairs(want) do
 		local old = list.records[key]
@@ -629,6 +666,23 @@ local function publish()
 		if not want[key] then
 			list.records[key] = nil
 			list.gone[key] = rev
+			changed = true
+		end
+	end
+	for key, rec in pairs(paid) do
+		local old = list.paid[key]
+		if not (old and old.n == rec.n and old.name == rec.name) then
+			rec.seq = rev
+			list.paid[key] = rec
+			changed = true
+		end
+	end
+	for key in pairs(list.paid) do
+		if not paid[key] then
+			list.paid[key] = nil
+			if not want[key] then
+				list.gone[key] = rev -- he is neither our enemy nor paid back any more
+			end
 			changed = true
 		end
 	end
@@ -682,15 +736,26 @@ local function rosterSum(c)
 end
 
 -- The checksum of the lists we hold, and the pairs "tag-rev" it is made of.
+-- The lists we hold, in three forms. The sum a hello carries: equal sums mean the same lists at
+-- the same numbers, and a thin copy counts as another number ("~"), so a full copy and a thin
+-- one are never level. The pairs of a digest: "p" after the number of a full copy; an addon
+-- before 1.0.16 reads the number and passes the letter by. The plain sum: the numbers alone,
+-- which is the sum an addon before 1.0.16 sends, and a newer one that holds everything full.
 local function listsSum(c)
-	local pairs_ = {}
+	local pairs_, marked, plain_ = {}, {}, {}
 	for key, list in pairs(c.lists) do
 		if isIn(c, key) and list.rev > 0 then
-			pairs_[#pairs_ + 1] = tag(key) .. "-" .. list.rev
+			local pair = tag(key) .. "-" .. list.rev
+			local full = isFull(c, key, list)
+			pairs_[#pairs_ + 1] = pair .. (full and "p" or "")
+			marked[#marked + 1] = pair .. (full and "" or "~")
+			plain_[#plain_ + 1] = pair
 		end
 	end
 	table.sort(pairs_)
-	return Share.Sum(table.concat(pairs_, ".")), pairs_
+	table.sort(marked)
+	table.sort(plain_)
+	return Share.Sum(table.concat(marked, ".")), pairs_, Share.Sum(table.concat(plain_, "."))
 end
 
 -- The roster as a text: the clan's name and age, then a line for every record. A record of a
@@ -740,7 +805,8 @@ local function serve(c, asker, owner, from)
 end
 
 -- Asks a member for somebody's list, unless it is on its way already.
-local function want(c, owner, from, rev)
+-- all: the whole list, not only what is newer than ours (a thin copy asks a full one so).
+local function want(c, owner, from, rev, all)
 	local p = pending[owner]
 	local t = GetTime()
 	if p and t - p.at < WANT_WAIT and p.rev >= rev then
@@ -748,7 +814,7 @@ local function want(c, owner, from, rev)
 	end
 	pending[owner] = { to = from, rev = rev, at = t }
 	local list = c.lists[owner]
-	Net.Send(c.members[from].name, "CW:" .. c.id .. ":" .. tag(owner) .. ":" .. (list and list.rev or 0))
+	Net.Send(c.members[from].name, "CW:" .. c.id .. ":" .. tag(owner) .. ":" .. (not all and list and list.rev or 0))
 end
 
 -- Leaving and being left ------------------------------------------------------------------------
@@ -987,6 +1053,8 @@ local function onList(c, senderKey, lines)
 		return
 	end
 	rev, base = math.floor(rev), math.floor(base)
+	whole = whole or from == 0 -- every change since the start is the list itself
+	local marked = head[7] == "P" -- the text of a full copy: the paybacks are in it
 	local p = pending[owner]
 	if p and p.to == senderKey then
 		pending[owner] = nil
@@ -995,8 +1063,8 @@ local function onList(c, senderKey, lines)
 		return -- no such member, or the list is our own
 	end
 	local list = c.lists[owner]
-	if list and rev <= list.rev then
-		return
+	if list and rev <= list.rev and not (rev == list.rev and whole and marked and not list.full) then
+		return -- nothing new, unless it is the whole list with the paybacks our copy lacks
 	end
 	if not whole and from > (list and list.rev or 0) then
 		-- changes after a number we are not at: something sent to us before them was lost. We ask
@@ -1029,6 +1097,7 @@ local function onList(c, senderKey, lines)
 						level = info.level, guild = info.guild, kills = info.kills, revenge = Share.Count(f[12]), note = info.note,
 					}
 					list.gone[info.key] = nil
+					list.paid[info.key] = nil
 				end
 			elseif f[1] == "-" then
 				local name = Net.Name(f[3])
@@ -1038,14 +1107,41 @@ local function onList(c, senderKey, lines)
 						count = count - 1
 					end
 					list.records[key] = nil
+					list.paid[key] = nil
 					list.gone[key] = seq
 				end
 			end
 		end
 	end
+	-- his paybacks of players who are not his own enemies, after everything else: a player who
+	-- left his list in the same change is told as gone and as paid back, in any order
+	local paidCount = 0
+	for _ in pairs(list.paid) do
+		paidCount = paidCount + 1
+	end
+	for i = 2, #lines do
+		local f = lines[i]
+		local seq = tonumber(f[2])
+		if f[1] == "*" and seq and seq >= 1 and seq <= rev then
+			local name = Net.Name(f[3])
+			local key = name and ns.Key(name)
+			local n = Share.Count(f[4])
+			if key and n >= 1 and not list.records[key] and (list.paid[key] or paidCount < ENTRIES_MAX) then
+				if not list.paid[key] then
+					paidCount = paidCount + 1
+				end
+				list.paid[key] = { seq = math.floor(seq), name = name, n = math.min(math.floor(n), 9999) }
+			end
+		end
+	end
 	list.rev = rev
+	-- changes on top of a thin copy leave it thin, and so does a text without the paybacks
+	list.full = marked and (whole or list.full == true) or nil
+	if marked and not list.full then
+		want(c, owner, senderKey, rev, true) -- he has the whole of it: asked for now
+	end
 	prune(list)
-	ns.Log("clan: list of %s at %d, %d entries", ownerName, rev, count)
+	ns.Log("clan: list of %s at %d, %d entries%s", ownerName, rev, count, list.full and "" or ", no paybacks")
 	local fresh = reconcile()
 	if #fresh > 0 then
 		feed(c, #fresh == 1 and "new" or "news", c.members[owner].name, #fresh == 1 and fresh[1] or tostring(#fresh))
@@ -1065,7 +1161,7 @@ local function onCode(senderKey, clanID, payload)
 	local lines = {}
 	for line in (payload .. "\n"):gmatch("(.-)\n") do
 		lines[#lines + 1] = Share.Fields(line)
-		if #lines > ENTRIES_MAX + GONE_MAX + 10 then
+		if #lines > ENTRIES_MAX * 2 + GONE_MAX + 10 then
 			break
 		end
 	end
@@ -1254,9 +1350,11 @@ local function onHello(c, key, m, rest)
 	if roster:lower() ~= rosterSum(c) then
 		pushRoster(c, key)
 	end
-	local sum, pairs_ = listsSum(c)
-	if lists:lower() == sum then
-		-- he holds every list at the number we do, our own among them
+	local sum, pairs_, plainSum = listsSum(c)
+	local theirs = lists:lower()
+	if theirs == sum or theirs == plainSum then
+		-- he holds every list at the number we do, our own among them. With the plain sum he
+		-- lacks nothing of ours: it is we who hold a copy thin, and his digest will say so.
 		local own = c.lists[voice(c)]
 		has[key] = own and own.rev or 0
 	elseif sentDigest[key] ~= sum then
@@ -1280,6 +1378,9 @@ local function restamp(c, owner, rev)
 	for _, rec in pairs(list.records) do
 		rec.seq = rev
 	end
+	for _, rec in pairs(list.paid) do
+		rec.seq = rev
+	end
 	has = {} -- nobody holds this one yet
 	ns.Log("clan: our list starts again at %d", rev)
 	announce(c, owner)
@@ -1287,7 +1388,7 @@ end
 
 local function onDigest(c, key, rest)
 	local seen = 0
-	for memberTag, rev in rest:gmatch("(" .. HEX8 .. ")%-([0-9]+)") do
+	for memberTag, rev, full in rest:gmatch("(" .. HEX8 .. ")%-([0-9]+)(p?)") do
 		seen = seen + 1
 		if seen > MEMBERS_MAX then
 			break
@@ -1303,6 +1404,8 @@ local function onDigest(c, key, rest)
 				end
 			elseif rev > have then
 				want(c, owner, key, rev)
+			elseif rev == have and full == "p" and not list.full then
+				want(c, owner, key, rev, true) -- the same number, with the paybacks our copy lacks
 			end
 		end
 	end
@@ -1781,10 +1884,65 @@ function Clan.Leading()
 	return me(c) ~= nil and c.chars[eldest(c)] == true
 end
 
+-- Who of the clan paid this player back and how often: { { name, n, me } }, the busiest first,
+-- and the sum. nil when nobody but this account has. A count is the member's own, told with
+-- his list, so it is right whoever was in the game when he made the kill; a member who leaves
+-- the clan takes his count with him.
+function Clan.Paybacks(entry)
+	local c = clan()
+	if not me(c) then
+		return nil
+	end
+	local head = players(c)
+	local byPlayer = {}
+	local function count(owner, n)
+		if n > 0 then
+			local first = head[owner] or owner
+			byPlayer[first] = math.max(byPlayer[first] or 0, n) -- one list for a player
+		end
+	end
+	-- those who have him as their own enemy: reconcile() has found the entry for their record
+	local holder = {}
+	for _, who in ipairs(held[entry] or {}) do
+		holder[who.key] = true
+		count(who.key, who.revenge)
+	end
+	for owner, list in pairs(c.lists) do
+		if isIn(c, owner) and not c.chars[owner] and not holder[owner] then
+			local rec, paid = list.records[entry.key], list.paid[entry.key]
+			count(owner, rec and rec.revenge or paid and paid.n or 0)
+		end
+	end
+	local out, sum = {}, 0
+	for first, n in pairs(byPlayer) do
+		out[#out + 1] = { key = first, name = c.members[first].name, n = n }
+		sum = sum + n
+	end
+	if #out == 0 then
+		return nil
+	end
+	local mine = entry.revenge or 0
+	if mine > 0 then
+		out[#out + 1] = { key = ns.myKey, name = ns.myName, n = mine, me = true }
+		sum = sum + mine
+	end
+	table.sort(out, function(a, b)
+		if a.n ~= b.n then
+			return a.n > b.n
+		end
+		if a.me ~= b.me then
+			return a.me == true
+		end
+		return a.key < b.key
+	end)
+	return out, sum
+end
+
 -- The players of the clan, those in the game first, then by name. A player is all the
 -- characters he has in it, under the name of the first:
 -- { key, name, chars = { names of the others }, online, as (the character he is in the game with,
---   when it is not the first), me, mine, leader, count, list (the key his list is kept under), muted }.
+--   when it is not the first), me, mine, leader, count, list (the key his list is kept under), muted,
+--   paid (how often he paid somebody back, all in all) }.
 function Clan.Members()
 	local c = clan()
 	local list = {}
@@ -1801,7 +1959,7 @@ function Clan.Members()
 			if not player then
 				player = {
 					key = first, name = c.members[first].name, chars = {}, online = false, me = false, mine = false,
-					leader = false, count = 0, list = first, muted = false,
+					leader = false, count = 0, list = first, muted = false, paid = 0,
 				}
 				byHead[first] = player
 				list[#list + 1] = player
@@ -1821,13 +1979,18 @@ function Clan.Members()
 			player.muted = player.muted or c.muted[key] == true
 			local theirs = c.lists[key]
 			if theirs then
-				local count = 0
-				for _ in pairs(theirs.records) do
+				local count, paid = 0, 0
+				for _, rec in pairs(theirs.records) do
 					count = count + 1
+					paid = paid + rec.revenge
+				end
+				for _, rec in pairs(theirs.paid) do
+					paid = paid + rec.n
 				end
 				if count >= player.count then
 					player.count, player.list = count, key
 				end
+				player.paid = math.max(player.paid, paid)
 			end
 		end
 	end

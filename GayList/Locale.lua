@@ -410,6 +410,12 @@ local ru = {
 	CARD_CLAN = "Его записали: %s",
 	CARD_CLAN_KILLS = "%s (убил %s)",
 	CARD_AVENGED = "Клан наказал его %s, последним %s, %s",
+	CARD_PAYBACKS = "Клан наказал его %s: %s",
+	CARD_PAYBACK_LAST = "Последним %s, %s",
+	CARD_PAYBACK_WHEN = "Последний раз %s",
+	PAYBACK_YOU = "ты",
+	CLAN_PAID_TIP = "Наказал врагов: %s",
+	CLAN_PAID_TIP_BODY = "Столько раз он убил тех, кто в его списке, и врагов клана",
 
 	-- the filters of the list
 	WHOSE_ALL = "Все",
@@ -869,6 +875,12 @@ local en = {
 	CARD_CLAN = "Listed by: %s",
 	CARD_CLAN_KILLS = "%s (killed %s)",
 	CARD_AVENGED = "Paid back by the clan %s, last by %s, %s",
+	CARD_PAYBACKS = "Paid back by the clan %s: %s",
+	CARD_PAYBACK_LAST = "Last by %s, %s",
+	CARD_PAYBACK_WHEN = "Last time %s",
+	PAYBACK_YOU = "you",
+	CLAN_PAID_TIP = "Paid enemies back: %s",
+	CLAN_PAID_TIP_BODY = "How often he killed players of his own list and enemies of the clan",
 
 	-- the filters of the list
 	WHOSE_ALL = "All",

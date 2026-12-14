@@ -58,6 +58,7 @@ end
 -- The tab ---------------------------------------------------------------------------------------------
 
 local MEMBER_ROW, FEED_ROW = 32, 17
+local PAID_W = 52 -- the column of a member's paybacks, left of his buttons
 local MEMBERS_TOP, MEMBERS_H = 178, 156
 local FEED_TOP, FEED_H = 356, 86
 
@@ -341,10 +342,23 @@ function Clan.BuildView(parent, width, height)
 		r.dot:SetPoint("TOPLEFT", r, "TOPLEFT", 2, -7)
 		r.name = Kit.Label(r, 12, C.text)
 		r.name:SetPoint("TOPLEFT", r, "TOPLEFT", 16, -2)
-		r.name:SetWidth(width - 16 - 130)
+		r.name:SetWidth(width - 16 - 130 - PAID_W)
 		r.meta = Kit.Label(r, 11, C.mute)
 		r.meta:SetPoint("TOPLEFT", r, "TOPLEFT", 16, -16)
-		r.meta:SetWidth(width - 16 - 130)
+		r.meta:SetWidth(width - 16 - 130 - PAID_W)
+		-- how often he paid somebody back: a number in a column of its own, the words on hover
+		r.paid = CreateFrame("Frame", nil, r)
+		r.paid:SetSize(PAID_W - 8, MEMBER_ROW)
+		r.paid:SetPoint("RIGHT", r, "RIGHT", -126, 0)
+		r.paid.count = Kit.Label(r.paid, 12, C.ok)
+		r.paid.count:SetPoint("RIGHT", r.paid, "RIGHT", 0, 0)
+		r.paid.icon = Kit.Icon(r.paid, "sword", 12, C.ok)
+		r.paid.icon:SetPoint("RIGHT", r.paid.count, "LEFT", -4, 0)
+		r.paid:EnableMouse(true)
+		r.paid:SetScript("OnEnter", function(self)
+			Kit.ShowTip(self, string.format(L.CLAN_PAID_TIP, ns.Times(r.member.paid)), L.CLAN_PAID_TIP_BODY, "ANCHOR_TOP")
+		end)
+		r.paid:SetScript("OnLeave", Kit.HideTip)
 		r.kick = Kit.Button(r, {
 			text = L.CLAN_KICK, style = "soft", w = 84, h = 22, size = 11,
 			onClick = function()
@@ -425,6 +439,8 @@ function Clan.BuildView(parent, width, height)
 				words[#words + 1] = L.CLAN_MUTED
 			end
 			r.meta:SetText(table.concat(words, ", "))
+			r.paid.count:SetText(member.paid)
+			r.paid:SetShown(member.paid > 0)
 			local canKick = leading and not member.me
 			local canMute = not member.mine
 			r.kick:SetShown(canKick)

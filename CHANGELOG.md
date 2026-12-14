@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.16
+
+2026-12-14
+
+- Who paid an enemy back, and how often: the card of an enemy names every player of the clan who killed him, each with his own count, the busiest first, with you among them: "Paid back by the clan 6 times: Grom 3, you 2, Zul 1". Every member keeps his own count and tells it with his list, so the numbers are right whoever was in the game when the kill was made.
+- The Clan tab shows beside every member how often he paid somebody back, all in all.
+- The counts need this version on both sides. A member with an older one is counted for his own enemies, and for the rest only by what you heard while in the game; once he updates, everything he did is told.
+
 ## 1.0.15
 
 2026-12-14

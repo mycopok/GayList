@@ -16,6 +16,7 @@ local ROW_STEP = ROW_H + ROW_GAP
 local LIST_TOP = 90 -- the search line, the filters and the sort row above the list
 local LIST_H = CONTENT_H - LIST_TOP
 local CARD_W = 300
+local PAYBACK_NAMES = 10 -- players named in the card's line of paybacks
 local CARD_LINES = -156 -- where the lines of the card start, under the three counters
 local CARD_FOOT = 146 -- the card below its lines: note label, note, delete button
 
@@ -701,8 +702,37 @@ local function fillCard()
 	card.clan.set(clanText)
 	local theirs, writer = ns.Clan.Note(entry)
 	card.clanNote.set(theirs and ns.NoteBy(writer, theirs, not holders[2]) or nil) -- one holder: named in the line above
-	card.avenged.set((entry.avenged or 0) > 0 and string.format(L.CARD_AVENGED, ns.Times(entry.avenged), entry.avengedBy or "?",
-		ns.Ago(entry.avengedAt) or "") or nil)
+	-- the paybacks: who of the clan and how often, as their own lists say. Lists that say nothing
+	-- (members with a version before 1.0.16 and somebody else's enemy): what we heard ourselves.
+	local paybacks, sum = ns.Clan.Paybacks(entry)
+	local heard = (entry.avenged or 0) > 0
+	local last = heard and entry.avengedBy and entry.avengedAt and entry.avengedAt > (entry.lastRevenge or 0)
+	if paybacks then
+		local parts = {}
+		local alone = #paybacks == 1 -- one player did it all: the number is said once
+		for i = 1, math.min(#paybacks, PAYBACK_NAMES) do
+			local name = paybacks[i].me and L.PAYBACK_YOU or paybacks[i].name
+			parts[i] = alone and name or (name .. " " .. paybacks[i].n)
+		end
+		local text = string.format(L.CARD_PAYBACKS, ns.Times(sum), table.concat(parts, ", "))
+		if #paybacks > PAYBACK_NAMES then
+			text = text .. " " .. string.format(L.CARD_GANG_MORE, #paybacks - PAYBACK_NAMES)
+		end
+		card.avenged.set(text)
+		-- the last one of the clan, unless we were later ourselves: the line of our own says when.
+		-- No name when the line above holds that one name.
+		if not last then
+			card.avengedLast.set(nil)
+		elseif alone and paybacks[1].name == entry.avengedBy then
+			card.avengedLast.set(string.format(L.CARD_PAYBACK_WHEN, ns.Ago(entry.avengedAt)))
+		else
+			card.avengedLast.set(string.format(L.CARD_PAYBACK_LAST, entry.avengedBy, ns.Ago(entry.avengedAt)))
+		end
+	else
+		card.avenged.set(heard and string.format(L.CARD_AVENGED, ns.Times(entry.avenged), entry.avengedBy or "?",
+			ns.Ago(entry.avengedAt) or "") or nil)
+		card.avengedLast.set(nil)
+	end
 
 	-- lines that exist stack without gaps, and the card is as tall as what it holds
 	local y = CARD_LINES
@@ -759,8 +789,9 @@ local function buildCard()
 	card.clan = cardLine(card, "shield")
 	card.clanNote = cardLine(card, "chat")
 	card.avenged = cardLine(card, "sword")
+	card.avengedLast = cardLine(card, "sword")
 	card.lines = { card.added, card.killed, card.gang, card.seen, card.paid, card.friend, card.friendNote, card.clan, card.clanNote,
-		card.avenged }
+		card.avenged, card.avengedLast }
 
 	-- the note and the delete button hang from the bottom edge: CARD_FOOT is their height
 	local noteArt = Kit.Art(card, "note", 18)

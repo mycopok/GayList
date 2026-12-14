@@ -108,6 +108,7 @@ A short introduction on the first login shows the rest.
 - Or hand out the clan's code: whoever pastes it into the Clan tab is in without a question, as soon as any member of the clan is in the game. Without a code, the name of any member is enough: that member decides.
 - The enemies of every member show up on everyone's list, with a chip that names whose enemy it is. A new entry is on the lists of the others at once while you are in the game together.
 - A clanmate kills an enemy of yours: you get a notice with a sound.
+- Who paid an enemy back, and how often: his card names every clanmate who killed him, each with his own count, and the Clan tab shows every member's total.
 - Filter the list by your own enemies, the clan's or your friends', and set how loud the alert is for each kind.
 - Pick players from the friends list of the game, or right-click a player and use the Gay List lines of the menu.
 
@@ -141,7 +142,7 @@ A short introduction on the first login shows the rest.
 - The addon notices players by their nameplates, so it turns enemy nameplates on at login and asks the game to show them from as far away as it allows. Both can be switched off in the settings.
 - Deaths in battlegrounds and arenas are not counted unless you switch that on in the settings.
 - The alert is local. The addon never says, whispers or emotes anything to the players on your list.
-- Your list stays on your computer. Nothing leaves it except the lists you choose to share with friends, and your own entries while you are in a clan.
+- Your list stays on your computer. Nothing leaves it except the lists you choose to share with friends, and, while you are in a clan, your own entries and how often you paid the clan's enemies back.
 - Clans and sharing in the game work through hidden addon messages between players who are online at the same time. There is no server behind them.
 - In the game and in its addon list the addon goes by its short name: Gay List.
 
