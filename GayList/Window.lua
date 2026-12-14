@@ -175,18 +175,19 @@ end
 
 -- One row of the list ---------------------------------------------------------------------------
 
--- How he got here, in a few words. short: without the names of the clan (the card lists them).
--- How he got on the list. named: whose enemy he is stands right beside these words (a chip, the
--- next line), so the name is not said again.
-local function sourceText(entry, named)
+-- How he got on the list. clanNamed, friendNamed: the clanmate or the friend whose enemy he is
+-- stands right beside these words (a chip, the next line), so the name is not said again. Who
+-- came with the list of a friend that is a clanmate now and has him is the clan's enemy.
+local function sourceText(entry, clanNamed, friendNamed)
+	local friend = ns.FriendOf(entry)
 	if entry.source == "kill" then
 		return L.SRC_KILL
 	elseif entry.source == "assist" then
 		return L.SRC_ASSIST
-	elseif entry.source == "clan" and ns.Clan.Holds(entry) then
-		return named and L.SRC_CLAN_SHORT or string.format(L.SRC_CLAN, ns.Clan.Names(ns.Clan.Holders(entry)))
-	elseif entry.source == "friend" and entry.from then
-		return named and L.SRC_FRIEND_SHORT or string.format(L.SRC_FRIEND, entry.from)
+	elseif ns.Clan.Holds(entry) and (entry.source == "clan" or (entry.source == "friend" and not friend)) then
+		return clanNamed and L.SRC_CLAN_SHORT or string.format(L.SRC_CLAN, ns.Clan.Names(ns.Clan.Holders(entry)))
+	elseif entry.source == "friend" and friend then
+		return friendNamed and L.SRC_FRIEND_SHORT or string.format(L.SRC_FRIEND, friend)
 	end
 	return L.SRC_MANUAL
 end
@@ -275,7 +276,8 @@ local function bindRow(row, entry)
 	local holders = ns.Clan.Holders(entry)
 	local clanmate = holders and (holders[1].name .. (holders[2] and (" +" .. (#holders - 1)) or "")) or nil
 	x, room = placeChip(row, row.clan, clanmate, x, room)
-	x = placeChip(row, row.friend, not ns.Clan.Covers(entry) and entry.from or nil, x, room)
+	local friend = ns.FriendOf(entry)
+	x = placeChip(row, row.friend, friend, x, room)
 	placeChip(row, row.near, near and L.ROW_NEAR or nil, x, row.nearWidth + CHIP_GAP)
 
 	local meta = ns.Describe(entry, true)
@@ -297,13 +299,13 @@ local function bindRow(row, entry)
 	elseif theirs then
 		row.extra:SetText(ns.NoteBy(writer, theirs, clanNamed))
 		color = C.sub
-	elseif entry.fromNote and entry.fromNote ~= "" and entry.from then
-		row.extra:SetText(ns.NoteBy(entry.from, entry.fromNote, friendNamed))
+	elseif friend and entry.fromNote and entry.fromNote ~= "" then
+		row.extra:SetText(ns.NoteBy(friend, entry.fromNote, friendNamed))
 		color = C.sub
 	elseif entry.lastKill then
 		row.extra:SetText(string.format(L.ROW_KILLED, ns.Ago(entry.lastKill)) .. (entry.lastKillZone and (", " .. entry.lastKillZone) or ""))
 	else
-		row.extra:SetText(sourceText(entry, (entry.source == "clan" and clanNamed) or (entry.source == "friend" and friendNamed)))
+		row.extra:SetText(sourceText(entry, clanNamed, friendNamed))
 	end
 	row.extra:SetTextColor(color[1], color[2], color[3])
 
@@ -662,7 +664,7 @@ local function fillCard()
 	card.assists.set(entry.assists)
 	card.revenge.set(entry.revenge)
 
-	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry, entry.source == "clan")))
+	card.added.set(string.format(L.CARD_ADDED, date("%d.%m.%Y", entry.added or time()), sourceText(entry, true, false))) -- the clan's names are in a line of their own below
 	card.killed.set(entry.lastKill and (string.format(L.CARD_KILLED, ns.Ago(entry.lastKill))
 		.. (entry.lastKillZone and (", " .. entry.lastKillZone) or "")) or nil)
 	card.gang.set(gangText(entry))
@@ -676,7 +678,7 @@ local function fillCard()
 	card.paid.set(entry.lastRevenge and string.format(L.CARD_REVENGE, ns.Ago(entry.lastRevenge)) or nil)
 	-- what a friend's list said of him, unless that friend is a clanmate who has him: the clan's
 	-- lines below say the same, and newer
-	local friend = not ns.Clan.Covers(entry) and entry.from or nil
+	local friend = ns.FriendOf(entry)
 	card.friend.set(friend and (entry.fromKills or 0) > 0
 		and string.format(L.CARD_FRIEND_KILLS, friend, ns.Times(entry.fromKills)) or nil)
 	-- his name is on the card already when the first line says whose list, or the line above how often

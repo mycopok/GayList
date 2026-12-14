@@ -419,7 +419,7 @@ local function describe(item)
 	local theirs, whose = ns.Clan.Note(entry)
 	if theirs then
 		return who, stats, ns.NoteBy(whose, theirs, borrowed and not holders[2]), false
-	elseif entry.from and entry.fromNote and entry.fromNote ~= "" then
+	elseif ns.FriendOf(entry) and entry.fromNote and entry.fromNote ~= "" then
 		return who, stats, ns.NoteBy(entry.from, entry.fromNote, borrowed and not holders), false
 	end
 	return who, stats, nil, false

@@ -6,7 +6,7 @@ local L = ns.L
 
 GayList = ns -- global handle: key bindings, the addon compartment button, /dump GayList.db
 
-ns.VERSION = "1.0.13" -- the same as in GayList.toc
+ns.VERSION = "1.0.14" -- the same as in GayList.toc
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 
 -- The one rainbow of the addon (the build script paints the textures with the same six).
@@ -387,6 +387,13 @@ end
 -- friend or the clan and has earned his own place since).
 function ns.OwnSource(entry)
 	return (entry.kills > 0 and "kill") or (entry.assists > 0 and "assist") or "manual"
+end
+
+-- The friend whose list this player came with, as long as that is still worth saying: nil once
+-- that friend is a clanmate who has him. The clan then says whose enemy he is, and newer, so
+-- the friend's name, kills and note are not shown beside the clan's.
+function ns.FriendOf(entry)
+	return entry.from and not ns.Clan.Covers(entry) and entry.from or nil
 end
 
 -- A note somebody else wrote of him, as a line. The writer's name goes before the words, unless

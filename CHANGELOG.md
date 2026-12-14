@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.14
+
+2026-12-14
+
+- An enemy who came with a friend's list, when that friend is in your clan now and has him: the card said the friend's name twice ("from the list of your friend X" and "Listed by: X"). Such an enemy is the clan's now, everywhere: the card, the words under his name on the list, the alert. The friend's old note is not shown beside the clan's.
+
 ## 1.0.13
 
 2026-12-14
