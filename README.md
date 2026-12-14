@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/images/hero.png" alt="Gay List: the kill list that fills itself. It knows who killed you, and tells you when they are back.">
+  <img src=".github/images/hero.png" alt="Gay List: Revenge Radar. The kill list that fills itself. It knows who killed you, and tells you when they are back.">
 </p>
 
 <p align="center">
@@ -10,7 +10,7 @@
   <a href="https://github.com/mycopok/GayList/issues"><img src="https://img.shields.io/badge/bugs%20and%20ideas-welcome-2f8bff" alt="Bugs and ideas are welcome"></a>
 </p>
 
-**Gay List** is a World of Warcraft addon for WoW Forever. It writes down the enemy players who killed you. When one of them shows up near you again, a big rainbow *GAY DETECTED* banner lands on your screen with a sound, so you know who is coming before they reach you. Only you see and hear it.
+**Gay List: Revenge Radar** is a World of Warcraft addon for WoW Forever. It writes down the enemy players who killed you. When one of them shows up near you again, a big rainbow *GAY DETECTED* banner lands on your screen with a sound, so you know who is coming before they reach you. Only you see and hear it.
 
 <p align="center">
   <a href="https://github.com/mycopok/GayList/releases/latest/download/GayList.zip"><img src="https://img.shields.io/badge/Download%20GayList.zip-f2c14e?style=for-the-badge" alt="Download GayList.zip" height="44"></a>
@@ -142,6 +142,7 @@ A short introduction on the first login shows the rest.
 - The alert is local. The addon never says, whispers or emotes anything to the players on your list.
 - Your list stays on your computer. Nothing leaves it except the lists you choose to share with friends, and your own entries while you are in a clan.
 - Clans and sharing in the game work through hidden addon messages between players who are online at the same time. There is no server behind them.
+- In the game and in its addon list the addon goes by its short name: Gay List.
 
 ## 🎮 Supported game versions
 
